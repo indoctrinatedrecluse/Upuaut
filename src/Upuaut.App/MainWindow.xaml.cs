@@ -163,6 +163,7 @@ public partial class MainWindow : Window
             services.AddSingleton<CrashForensicsHandoff>();
             services.AddSingleton<IUpdateService, GitHubUpdateService>();
             services.AddSingleton<UpdateDialogCoordinator>();
+            services.AddSingleton<Upuaut.UI.Services.ToastService>();
 
             blazorWebView.Services = services.BuildServiceProvider();
             blazorWebView.Services.GetRequiredService<IUpdateService>().InstallerLaunched +=

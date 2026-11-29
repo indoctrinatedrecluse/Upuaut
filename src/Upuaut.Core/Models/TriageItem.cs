@@ -15,7 +15,11 @@ public sealed record TriageItem(
     TimeSpan? RelatedLogDelta = null,
     IReadOnlyList<string>? PacketMatchBasis = null,
     int RelatedLogCount = 0,
-    int PacketCandidatesReviewed = 0)
+    int PacketCandidatesReviewed = 0,
+    int TimeDeltaScore = 0,
+    int EntityMatchScore = 0,
+    int OverallConfidence = 0,
+    string ConfidenceTier = "Uncorrelated")
 {
     public IReadOnlyList<string> PacketMatchBasis { get; init; } = PacketMatchBasis ?? Array.Empty<string>();
 }

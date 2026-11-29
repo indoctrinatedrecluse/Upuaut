@@ -137,7 +137,7 @@ public sealed class CrashForensicsTests
         var report = new Upuaut.Core.Diagnostics.CrashReport(
             ReportId: "CRASH-TEST-001",
             TimestampUtc: DateTime.UtcNow,
-            AppVersion: "0.7.0",
+            AppVersion: "0.8.0",
             FrameworkDescription: ".NET 10.0",
             OsDescription: "Windows 11",
             OsArchitecture: "X64",

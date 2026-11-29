@@ -104,6 +104,101 @@ public sealed class LogReportExporter : ILogReportExporter
         return JsonSerializer.Serialize(payload, JsonOptions);
     }
 
+    public string ExportNdjson(LogDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var sb = new StringBuilder();
+        foreach (var entry in document.Entries)
+        {
+            var obj = new
+            {
+                index = entry.Index,
+                line = entry.SourceLine,
+                timestamp = entry.Timestamp?.ToString("O"),
+                severity = entry.Severity.ToString(),
+                source = entry.Source,
+                message = entry.Message,
+                fields = entry.Fields
+            };
+            sb.AppendLine(JsonSerializer.Serialize(obj));
+        }
+        return sb.ToString();
+    }
+
+    public string ExportOpenTelemetryJson(LogDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var logRecords = document.Entries.Select(entry =>
+        {
+            string timeUnixNano = entry.Timestamp.HasValue
+                ? ((ulong)(entry.Timestamp.Value.ToUniversalTime() - DateTimeOffset.UnixEpoch).Ticks * 100).ToString()
+                : "0";
+
+            var severityNumber = entry.Severity switch
+            {
+                LogEntrySeverity.Trace => 1,
+                LogEntrySeverity.Debug => 5,
+                LogEntrySeverity.Information or LogEntrySeverity.Success => 9,
+                LogEntrySeverity.Warning => 13,
+                LogEntrySeverity.Error => 17,
+                LogEntrySeverity.Critical => 21,
+                _ => 0
+            };
+
+            var attributes = entry.Fields.Select(f => new
+            {
+                key = f.Key,
+                value = new { stringValue = f.Value }
+            }).ToList();
+
+            attributes.Add(new { key = "log.source_line", value = new { stringValue = entry.SourceLine.ToString() } });
+
+            return new
+            {
+                timeUnixNano,
+                observedTimeUnixNano = ((ulong)(DateTimeOffset.UtcNow - DateTimeOffset.UnixEpoch).Ticks * 100).ToString(),
+                severityNumber,
+                severityText = entry.Severity.ToString().ToUpperInvariant(),
+                body = new { stringValue = entry.Message },
+                attributes,
+                flags = 0
+            };
+        }).ToList();
+
+        var otel = new
+        {
+            resourceLogs = new[]
+            {
+                new
+                {
+                    resource = new
+                    {
+                        attributes = new[]
+                        {
+                            new { key = "service.name", value = new { stringValue = "upuaut.loglab" } },
+                            new { key = "log.file.name", value = new { stringValue = document.FileName } },
+                            new { key = "log.file.format", value = new { stringValue = document.Format.ToString() } }
+                        }
+                    },
+                    scopeLogs = new[]
+                    {
+                        new
+                        {
+                            scope = new
+                            {
+                                name = "Upuaut.Seshat.LogLab",
+                                version = "0.8.0"
+                            },
+                            logRecords
+                        }
+                    }
+                }
+            }
+        };
+
+        return JsonSerializer.Serialize(otel, JsonOptions);
+    }
+
     private static IEnumerable<(ParsedLogEntry Entry, LogEntryAnalysis Finding)> GetNotableEntries(LogDocument document, LogAnalysisReport analysis) =>
         document.Entries.Select(entry => (Entry: entry, Finding: analysis.Entries[entry.Index]))
             .Where(pair => pair.Entry.Severity is LogEntrySeverity.Warning or LogEntrySeverity.Error or LogEntrySeverity.Critical ||

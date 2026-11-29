@@ -15,6 +15,7 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
     private readonly LogExplanationEngine _explanationEngine = new();
     private readonly EventClusterer _clusterer = new();
     private readonly LogExportService _exportService = new();
+    private readonly KernelEtwService _etwService = new();
 
     private EventLogWatcher? _activeWatcher;
     private bool _isLiveTracing;
@@ -24,8 +25,15 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
     public event EventHandler<LogRecord>? LogReceived;
     public event EventHandler<string>? StatusChanged;
 
+    public WindowsEventLogService()
+    {
+        _etwService.RecordCaptured += (s, r) => LogReceived?.Invoke(this, r);
+        _etwService.StatusChanged += (s, msg) => StatusChanged?.Invoke(this, msg);
+    }
+
     private static readonly string[] StandardChannels = new[]
     {
+        "Kernel-ETW (Real-Time)",
         "System",
         "Application",
         "Security",
@@ -45,8 +53,9 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
             var session = new EventLogSession();
             var allNames = session.GetLogNames().ToList();
             
-            var result = new List<string>(StandardChannels.Where(c => allNames.Contains(c, StringComparer.OrdinalIgnoreCase)));
-            return result.Count > 0 ? result : StandardChannels;
+            var result = new List<string> { "Kernel-ETW (Real-Time)" };
+            result.AddRange(StandardChannels.Where(c => c != "Kernel-ETW (Real-Time)" && allNames.Contains(c, StringComparer.OrdinalIgnoreCase)));
+            return result.Count > 1 ? result : StandardChannels;
         }
         catch
         {
@@ -173,9 +182,16 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
         return results;
     }
 
-    public Task StartLiveStreamAsync(string channelName, HashSet<LogSeverityLevel> levels, CancellationToken cancellationToken = default)
+    public async Task StartLiveStreamAsync(string channelName, HashSet<LogSeverityLevel> levels, CancellationToken cancellationToken = default)
     {
-        StopLiveStreamAsync();
+        await StopLiveStreamAsync();
+
+        if (channelName.Contains("Kernel-ETW", StringComparison.OrdinalIgnoreCase))
+        {
+            _isLiveTracing = true;
+            await _etwService.StartAsync(cancellationToken);
+            return;
+        }
 
         var filter = new LogFilterOptions
         {
@@ -200,8 +216,6 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
         {
             StatusChanged?.Invoke(this, $"Failed to start live streaming: {ex.Message}");
         }
-
-        return Task.CompletedTask;
     }
 
     public void StopLiveStream()
@@ -228,10 +242,13 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
         StatusChanged?.Invoke(this, "Live stream paused.");
     }
 
-    public Task StopLiveStreamAsync()
+    public async Task StopLiveStreamAsync()
     {
         StopLiveStream();
-        return Task.CompletedTask;
+        if (_etwService.IsTracing)
+        {
+            await _etwService.StopAsync();
+        }
     }
 
     public IReadOnlyList<EventCluster> ClusterLogs(IEnumerable<LogRecord> logs)
@@ -444,13 +461,14 @@ public class WindowsEventLogService : IChroniclesService, IDisposable, IAsyncDis
     public void Dispose()
     {
         StopLiveStream();
+        _etwService.Dispose();
         GC.SuppressFinalize(this);
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         StopLiveStream();
+        await _etwService.DisposeAsync().ConfigureAwait(false);
         GC.SuppressFinalize(this);
-        return ValueTask.CompletedTask;
     }
 }

@@ -6,6 +6,7 @@
 @inject IJSRuntime JSRuntime
 @inject Upuaut.UI.Shared.InvestigationContext Investigation
 @inject NavigationManager Navigation
+@inject ToastService ToastService
 @implements IDisposable
 
 <PageTitle>Upuaut — The Duat Chronicles</PageTitle>
@@ -104,26 +105,44 @@
         </div>
     }
 
-    <!-- Quick-Triage Presets Bar -->
+    <!-- Quick-Triage & Threat Hunting Presets Bar -->
     <div class="triage-presets-bar">
         <span class="preset-title">⚡ Quick Triage:</span>
         <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("bsod"))' title="Kernel-Power 41, BugCheck 1001, WHEA hardware faults">
             <span>⚡</span> BSOD &amp; Reboots
         </button>
         <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("crashes"))' title="Application Error 1000, SCM 7000/7031, .NET Runtime 1026">
-            <span>💥</span> App &amp; Service Crashes
+            <span>💥</span> App Crashes
         </button>
         <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("network"))' title="DNS-Client 1014, DHCP, Network timeouts">
-            <span>🌐</span> Network &amp; DNS Drops
+            <span>🌐</span> Network &amp; DNS
         </button>
         <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("storage"))' title="Disk 7/11, NTFS 55/98 filesystem metadata corruptions">
-            <span>💾</span> Disk &amp; Filesystem
+            <span>💾</span> Disk &amp; FS
         </button>
         <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("security"))' title="Security Audit 4625 failed logons with decoded sub-status">
             <span>🔐</span> Failed Logons
         </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("proc_creation"))' title="Security 4688 / Sysmon 1 Process Creation with command lines">
+            <span>🌳</span> Process Spawns
+        </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("net_connect"))' title="Filtering Platform 5156 / Sysmon 3 Network Connection">
+            <span>🔌</span> Net Connect (5156)
+        </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("auth_escalation"))' title="Security 4624/4672 Logon &amp; Special Privilege Assignment">
+            <span>🛡️</span> PrivEsc / Auth (4672)
+        </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("anti_forensics"))' title="Security 1102 / System 104 Audit Log Cleared (Anti-Forensics)">
+            <span>🧹</span> Log Cleared (1102)
+        </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("defender"))' title="Microsoft Defender 1116/1117 Malware &amp; Threat Detections">
+            <span>🦠</span> Defender / EDR
+        </button>
+        <button class="preset-btn" @onclick='@(() => ApplyPresetAsync("service_persistence"))' title="System 7045 New Service Installed (Persistence)">
+            <span>⚙️</span> Service Install (7045)
+        </button>
         <button class="preset-btn preset-btn-reset" @onclick='@(() => ApplyPresetAsync("reset"))' title="Reset filters to standard view">
-            <span>🔄</span> Reset Filters
+            <span>🔄</span> Reset
         </button>
     </div>
 
@@ -497,6 +516,69 @@
                                 </div>
                             }
 
+                            @if (GetProcessLineage(_selectedLog) is { } lineage)
+                            {
+                                <div class="section-block process-lineage-container">
+                                    <h4 class="section-title" style="color: var(--upuaut-gold); display: flex; align-items: center; gap: 0.5rem;">
+                                        <span>🌳 Process Execution Lineage</span>
+                                        <span class="badge-chip gold-chip" style="margin-left: auto;">Parent → Child</span>
+                                    </h4>
+                                    <div class="lineage-tree">
+                                        <!-- Parent Node -->
+                                        <div class="lineage-node lineage-parent">
+                                            <div class="lineage-role">@lineage.Parent?.Role</div>
+                                            <div class="lineage-image gold-accent">@lineage.Parent?.ImageName</div>
+                                            <div class="lineage-meta">
+                                                @if (!string.IsNullOrEmpty(lineage.Parent?.ProcessId))
+                                                {
+                                                    <span>PID: <strong>@lineage.Parent.ProcessId</strong></span>
+                                                }
+                                                @if (!string.IsNullOrEmpty(lineage.Parent?.User))
+                                                {
+                                                    <span>User: <strong>@lineage.Parent.User</strong></span>
+                                                }
+                                            </div>
+                                            @if (!string.IsNullOrEmpty(lineage.Parent?.CommandLine))
+                                            {
+                                                <div class="lineage-cmd">
+                                                    <code>@lineage.Parent.CommandLine</code>
+                                                    <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(lineage.Parent.CommandLine, "Parent Command Line")'>📋 Copy</button>
+                                                </div>
+                                            }
+                                        </div>
+
+                                        <!-- Connector -->
+                                        <div class="lineage-branch">
+                                            <div class="branch-stem"></div>
+                                            <div class="branch-arrow">↳ spawns</div>
+                                        </div>
+
+                                        <!-- Child Node -->
+                                        <div class="lineage-node lineage-child">
+                                            <div class="lineage-role">@lineage.Child?.Role</div>
+                                            <div class="lineage-image" style="color: #60A5FA;">@lineage.Child?.ImageName</div>
+                                            <div class="lineage-meta">
+                                                @if (!string.IsNullOrEmpty(lineage.Child?.ProcessId))
+                                                {
+                                                    <span>PID: <strong>@lineage.Child.ProcessId</strong></span>
+                                                }
+                                                @if (!string.IsNullOrEmpty(lineage.Child?.User))
+                                                {
+                                                    <span>User: <strong>@lineage.Child.User</strong></span>
+                                                }
+                                            </div>
+                                            @if (!string.IsNullOrEmpty(lineage.Child?.CommandLine))
+                                            {
+                                                <div class="lineage-cmd">
+                                                    <code>@lineage.Child.CommandLine</code>
+                                                    <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(lineage.Child.CommandLine, "Child Command Line")'>📋 Copy</button>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+
                             <!-- Technical Coordinates -->
                             <div class="section-block">
                                 <h4 class="section-title">Technical Coordinates</h4>
@@ -535,15 +617,21 @@
                         else if (_activeTab == OracleTab.RawXml)
                         {
                             <div class="section-block">
-                                <h4 class="section-title">Raw Windows Event Message</h4>
+                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                                    <h4 class="section-title" style="margin: 0;">Raw Windows Event Message</h4>
+                                    <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(_selectedLog.Message, "Raw Event Message")'>📋 Copy Message</button>
+                                </div>
                                 <pre class="raw-box">@_selectedLog.Message</pre>
                             </div>
 
                             @if (!string.IsNullOrEmpty(_selectedLog.RawXml))
                             {
                                 <div class="section-block">
-                                    <h4 class="section-title">Raw XML Payload</h4>
-                                    <pre class="raw-box xml-box">@_selectedLog.RawXml</pre>
+                                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                                        <h4 class="section-title" style="margin: 0; color: var(--upuaut-gold);">Formatted XML Payload</h4>
+                                        <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(FormatXml(_selectedLog.RawXml), "Event XML")'>📋 Copy Formatted XML</button>
+                                    </div>
+                                    <pre class="raw-box xml-box">@FormatXml(_selectedLog.RawXml)</pre>
                                 </div>
                             }
                         }
@@ -738,6 +826,42 @@
                 _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Error, LogSeverityLevel.Warning, LogSeverityLevel.Critical };
                 _filter.SearchText = "4625";
                 _filter.TimeRange = LogTimeRange.Last7Days;
+                break;
+            case "proc_creation":
+                _filter.Channel = "Security";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical };
+                _filter.SearchText = "4688";
+                _filter.TimeRange = LogTimeRange.Last7Days;
+                break;
+            case "net_connect":
+                _filter.Channel = "Security";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical };
+                _filter.SearchText = "5156";
+                _filter.TimeRange = LogTimeRange.Last7Days;
+                break;
+            case "auth_escalation":
+                _filter.Channel = "Security";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical };
+                _filter.SearchText = "4672";
+                _filter.TimeRange = LogTimeRange.Last7Days;
+                break;
+            case "anti_forensics":
+                _filter.Channel = "Security";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical };
+                _filter.SearchText = "1102";
+                _filter.TimeRange = LogTimeRange.Last30Days;
+                break;
+            case "defender":
+                _filter.Channel = _availableChannels.FirstOrDefault(c => c.Contains("Defender", StringComparison.OrdinalIgnoreCase)) ?? "System";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical, LogSeverityLevel.Information };
+                _filter.SearchText = "1116";
+                _filter.TimeRange = LogTimeRange.Last30Days;
+                break;
+            case "service_persistence":
+                _filter.Channel = "System";
+                _filter.Levels = new HashSet<LogSeverityLevel> { LogSeverityLevel.Information, LogSeverityLevel.Warning, LogSeverityLevel.Error, LogSeverityLevel.Critical };
+                _filter.SearchText = "7045";
+                _filter.TimeRange = LogTimeRange.Last30Days;
                 break;
             case "reset":
             default:
@@ -1211,6 +1335,102 @@
         TriageSeverity.BenignNoise => "triage-benign",
         _ => "triage-medium"
     };
+
+    private sealed record ProcessLineageNode(
+        string Role,
+        string? ProcessId,
+        string? ImageName,
+        string? CommandLine,
+        string? User
+    );
+
+    private (ProcessLineageNode? Parent, ProcessLineageNode? Child)? GetProcessLineage(LogRecord? log)
+    {
+        if (log == null) return null;
+
+        var data = log.EventData;
+        var norm = log.NormalizedEventData;
+
+        string? GetVal(params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (data.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v)) return v;
+                if (norm.TryGetValue(k, out var nv) && !string.IsNullOrWhiteSpace(nv)) return nv;
+            }
+            return null;
+        }
+
+        var parentPid = GetVal("ParentProcessId", "ProcessIdParent", "ParentPID");
+        var childPid = GetVal("NewProcessId", "ProcessId", "PID") ?? log.ProcessId?.ToString();
+        var parentImage = GetVal("ParentProcessName", "ParentImage");
+        var childImage = GetVal("NewProcessName", "Image", "ProcessName", "Application");
+        var commandLine = GetVal("CommandLine", "ProcessCommandLine");
+        var parentCommandLine = GetVal("ParentCommandLine");
+        var user = GetVal("SubjectUserName", "User", "AccountName", "TargetUserName");
+
+        if (string.IsNullOrEmpty(parentPid) && string.IsNullOrEmpty(parentImage) && string.IsNullOrEmpty(commandLine))
+        {
+            return null;
+        }
+
+        var parentNode = new ProcessLineageNode(
+            "Parent Process (Spawning)",
+            FormatPid(parentPid),
+            parentImage ?? "Unknown Parent Binary",
+            parentCommandLine,
+            user
+        );
+
+        var childNode = new ProcessLineageNode(
+            "Target / Child Process (Spawned)",
+            FormatPid(childPid),
+            childImage ?? log.ProviderName,
+            commandLine,
+            user
+        );
+
+        return (parentNode, childNode);
+    }
+
+    private static string? FormatPid(string? pidStr)
+    {
+        if (string.IsNullOrWhiteSpace(pidStr)) return null;
+        if (pidStr.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(pidStr[2..], System.Globalization.NumberStyles.HexNumber, null, out var dec))
+        {
+            return $"{dec} ({pidStr})";
+        }
+        return pidStr;
+    }
+
+    private static string FormatXml(string? rawXml)
+    {
+        if (string.IsNullOrWhiteSpace(rawXml)) return string.Empty;
+        try
+        {
+            var doc = System.Xml.Linq.XDocument.Parse(rawXml);
+            return doc.ToString();
+        }
+        catch
+        {
+            return rawXml;
+        }
+    }
+
+    private async Task CopyTextWithToastAsync(string? text, string label)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("upuautLogEditor.copyText", text);
+            ToastService.Notify($"Copied {label} to clipboard: {text[..Math.Min(text.Length, 45)]}{(text.Length > 45 ? "..." : "")}", "FORENSIC ARTIFACT COPIED");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Notify($"Copy failed: {ex.Message}", "CLIPBOARD ERROR", ToastLevel.Error);
+        }
+    }
 
     public void Dispose()
     {

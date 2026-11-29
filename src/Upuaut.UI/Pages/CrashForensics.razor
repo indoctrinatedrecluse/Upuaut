@@ -10,6 +10,7 @@
 @inject CrashForensicsHandoff Handoff
 @inject ILogger<CrashForensics> Logger
 @inject IJSRuntime JS
+@inject ToastService ToastService
 
 <PageTitle>Upuaut — Crash Forensics</PageTitle>
 
@@ -82,7 +83,19 @@
         <section class="cf-summary-panel">
             <div class="cf-summary-heading"><div><span>ARTIFACT READOUT</span><h2>@_result.Summary</h2></div><span class="cf-kind-badge">@KindLabel(_result.Kind)</span></div>
             <div class="cf-metadata-grid">
-                <div><small>ARCHITECTURE</small><strong>@(_result.Architecture ?? "Not present")</strong></div>
+                <div>
+                    <small>ARCHITECTURE</small>
+                    <strong>
+                        @if (!string.IsNullOrEmpty(_result.Architecture))
+                        {
+                            <span class="badge-chip gold-chip arch-badge" style="font-size: 0.8rem; font-weight: 800; padding: 2px 8px;">@_result.Architecture.ToUpperInvariant()</span>
+                        }
+                        else
+                        {
+                            <span>Not present</span>
+                        }
+                    </strong>
+                </div>
                 <div><small>OPERATING SYSTEM</small><strong>@(_result.OperatingSystem ?? "Not present")</strong></div>
                 <div><small>DUMP TIME · UTC</small><strong>@(_result.DumpTimestampUtc?.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ?? "Not present")</strong></div>
                 <div><small>PROCESS ID</small><strong>@(_result.ProcessId?.ToString() ?? "Not present")</strong></div>
@@ -269,8 +282,20 @@
     private async Task CopyPath()
     {
         if (_selectedPath is null) return;
-        try { await JS.InvokeVoidAsync("upuautLogEditor.copyText", _selectedPath); _status = "Dump path copied."; _isError = false; }
-        catch (Exception ex) { Logger.LogWarning(ex, "Could not copy selected dump path"); _status = "Could not copy the dump path. Select and copy it from the artifact header."; _isError = true; }
+        try
+        {
+            await JS.InvokeVoidAsync("upuautLogEditor.copyText", _selectedPath);
+            _status = "Dump path copied.";
+            _isError = false;
+            ToastService.Notify($"Copied dump path to clipboard: {_selectedPath}", "ARTIFACT PATH COPIED");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not copy selected dump path");
+            _status = "Could not copy the dump path. Select and copy it from the artifact header.";
+            _isError = true;
+            ToastService.Notify($"Could not copy path: {ex.Message}", "CLIPBOARD ERROR", ToastLevel.Error);
+        }
     }
 
     private void SaveReport()
@@ -283,8 +308,15 @@
             File.WriteAllText(dialog.FileName, BuildMarkdownReport(_result, _linkedLog));
             _status = $"Saved report to {dialog.FileName}. Review sensitive evidence before sharing.";
             _isError = false;
+            ToastService.Notify($"Saved report to {Path.GetFileName(dialog.FileName)}", "CRASH REPORT SAVED");
         }
-        catch (Exception ex) { Logger.LogError(ex, "Could not save Crash Forensics report"); _status = $"Report could not be saved: {ex.Message}"; _isError = true; }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not save Crash Forensics report");
+            _status = $"Report could not be saved: {ex.Message}";
+            _isError = true;
+            ToastService.Notify($"Report could not be saved: {ex.Message}", "SAVE FAILED", ToastLevel.Error);
+        }
     }
 
     private static string BuildMarkdownReport(CrashAnalysisResult result, CrashLogContext? linkedLog)

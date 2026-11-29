@@ -71,6 +71,39 @@
         </div>
     </div>
 
+    @if (ScoutService.GetTopTalkerMetrics(4) is { Count: > 0 } talkers && talkers.Any(t => t.TotalBytesPerSec > 0 || t.CumulativeBytes > 0))
+    {
+        <div style="margin: 1.25rem 0 0.5rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                <span style="font-size: 0.8rem; font-weight: 700; color: var(--upuaut-gold); letter-spacing: 0.08em;">
+                    LIVE NETWORK THROUGHPUT &amp; TALKERS
+                </span>
+                <span style="font-size: 0.72rem; color: var(--upuaut-text-muted);">
+                    Real-time micro-sparklines (30s window)
+                </span>
+            </div>
+            <div class="top-talkers-strip">
+                @foreach (var talker in talkers)
+                {
+                    <div class="talker-card" @onclick='@(() => NavigateTo($"scout?process={Uri.EscapeDataString(talker.ProcessName)}"))' style="cursor: pointer;" title="Inspect in Scout: @talker.ProcessName">
+                        <div class="talker-head">
+                            <span class="talker-name">@talker.ProcessName</span>
+                            <span class="talker-rate">@((talker.TotalBytesPerSec / 1024.0).ToString("F1")) KB/s</span>
+                        </div>
+                        <div class="talker-sparkline-box">
+                            <svg class="sparkline-svg" viewBox="0 0 80 20" preserveAspectRatio="none">
+                                @if (!string.IsNullOrEmpty(talker.SparklineSvgPath))
+                                {
+                                    <path class="sparkline-line" d="@talker.SparklineSvgPath" />
+                                }
+                            </svg>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+
     <div class="dashboard-sections" style="display: flex; flex-direction: column; gap: 1rem; margin-top: 1rem;">
         <FluentCard Style="background-color: var(--upuaut-surface); border: 1px solid var(--upuaut-border); padding: 1.5rem;">
             <h3 style="color: var(--upuaut-sand); margin-top: 0; display: flex; align-items: center; gap: 0.5rem;">

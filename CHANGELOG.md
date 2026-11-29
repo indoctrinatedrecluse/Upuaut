@@ -4,6 +4,45 @@ This project follows [Semantic Versioning](https://semver.org/). Releases use `v
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
+### Added
+
+- **Deep TLS Dissection & Cryptographic Fingerprinting:** Full parsing of TLS Record layer and Handshake structures. Extracts Server Name Indication (SNI), Application-Layer Protocol Negotiation (ALPN: `h2`, `http/1.1`), TLS cipher suite codes, JA3 fingerprinting (ClientHello SSLVersion, Ciphers, Extensions, EllipticCurves, EllipticCurvePointFormats hashed with MD5), JA4 TLS client fingerprints (`t13d...`), and X.509 server certificate Subject & Subject Alternative Names (SANs) extraction via `X509CertificateLoader`.
+- **QUIC / HTTP/3 Dissection:** RFC 9000 Initial Packet parser with Long Header recognition, Connection ID extraction (Source CID, Destination CID), token length, packet number parsing, and Crypto Frame inspection extracting ClientHello SNI for QUIC handshake flows.
+- **DNS Transaction Pairing & Latency Tracking:** Full DNS Query/Response matching across TxID and source/destination endpoints, calculating millisecond transaction round-trip time (RTT), decoding Question Name, Query Type (A, AAAA, CNAME, PTR, TXT, SRV, MX), Response Code (NOERROR, NXDOMAIN, SERVFAIL, REFUSED), and extracted resource record IPs and aliases.
+- **Kernel ETW Real-Time Socket Interceptor:** Integrated high-performance real-time kernel telemetry using `Microsoft.Diagnostics.Tracing.TraceEvent`, listening on `KernelTraceEventParser.Keywords.NetworkTCPIP` to capture TCP/UDP connections directly at the OS driver boundary with exact zero-latency PID and process name attribution.
+- **Live Top Process Bandwidth Sparklines:** Real-time throughput visualization tracking top active processes by transmission speed (B/s, KB/s, MB/s) with dynamic SVG sparkline velocity curves.
+- **Forensic CLI Generators & Filtered PCAP-NG Export:** One-click "Copy as cURL" and "Copy as PowerShell" commands synthesized from reconstructed HTTP/TLS flows. Filtered PCAP-NG export allowing targeted dumping of filtered frames alongside the full capture ring buffer. Instant one-click clipboard copy for JA3, JA4, SNI, Subject, and SANs with Egyptian Obsidian toast confirmation.
+- **The Scales of Ma'at Causal Sequence Track & Multi-Vector Confidence:**
+  - Interactive chronological incident track (`.causal-sequence-track`) displaying cross-workspace security and stability events (Network anomalies, Event Log warnings, Process failures, Crash dumps) with visual severity markers, source badges, and relative delta timings.
+  - Multi-vector confidence engine evaluating exact timestamp delta clustering ($\Delta t < 2\text{s}$, $\Delta t < 10\text{s}$, $\Delta t < 60\text{s}$), Process ID and image path attribution matching, entity and IP/hostname/user correlation, and categorical severity weightings, producing verified confidence scores ($0-100\%$) and tier ratings (*Definitive Correlation*, *High Confidence*, *Probable*, *Low / Speculative*).
+  - Contextual cross-workspace pivot actions from correlated incident items directly into Scout, Chronicles, Osiris, or Log Lab.
+- **Chronicles Threat-Hunting Presets & Process Execution Lineage:**
+  - 6 one-click threat hunting query presets targeting critical MITRE ATT&CK techniques: Process Creation with Command Line auditing (4688), Network Connection Ingress/Egress (5156), Special Privilege Logon / Admin Activity (4672), Security Audit Log Cleared (1102 / Anti-Forensics), Windows Defender Threat Detected (1116), and Service Installation / Persistence (7045).
+  - Hierarchical visual process execution lineage tree displaying parent-child relationships, extracting Creator Process ID, Creator Process Name, New Process ID, Target Process Name, and Process Command Line from Security 4688 and Sysmon 1 events.
+  - Formatted XML event inspector utilizing `XDocument` indentation with syntax highlight styling and one-click copy.
+- **Log Lab (Seshat) Pattern Vault & Forensic Exporters:**
+  - Expanded regex profile library to 9 production profiles: Nginx/Apache Combined Access, IIS W3C Extended Log, RFC 5424 Syslog, Windows Filtering Platform Firewall, Suricata/Snort EVE Alert, alongside Generic Logfmt, JSON, Key-Value, and Delimited formats.
+  - OpenTelemetry Log Data Model compliant JSON export (`ResourceLogs`, `ScopeLogs`, `LogRecords` with nanosecond timestamps, severity numbers, and trace/span bindings) and newline-delimited JSON (NDJSON) streaming export for SIEM, Elasticsearch, and forensic pipelines.
+- **Osiris (Crash Forensics) Root-Cause Intelligence:**
+  - Enriched NTSTATUS and HRESULT diagnostic database with actionable remediation guidance for critical crash codes: `0xC0000005` (Access Violation), `0xC00000FD` (Stack Overflow), `0xC0000409` (Security Check Failure / FailFast), `0xE0434352` (CLR Unhandled Exception), `0xC0000374` (Heap Corruption), `0xC000001D` (Illegal Instruction), and `0xC0000008` (Invalid Handle).
+  - Target architecture intelligence badging distinguishing process architectures (`x64`, `x86`, `ARM64`) with bitness warning indicators.
+- **Golden Obsidian Toast Notification Engine:** Reactive `ToastService` and `ToastHost.razor` delivering non-intrusive floating toasts in Obsidian Gold styling (`𓏛`, `✓`, `!`) with automatic timed fading and manual dismiss.
+- **Persistent Command Palette History:** Enhanced `CommandPalette.razor` with persistent recent command execution history backed by browser `localStorage`, enabling rapid re-execution of recent searches and actions.
+- **Automated Regression Suite:** 49 new automated unit tests added across protocol dissectors (`DnsDissectorTests`, `TlsDissectorTests`, `QuicDissectorTests`), `ToastServiceTests`, `ScalesOfMaatConfidenceTests`, `PacketConversationDnsTests`, `LogLabVaultAndExportTests`, and `OsirisExceptionIntelligenceTests`, expanding test coverage to 179 passing tests.
+
+### Changed
+
+- Updated version metadata to `0.8.0` across `Directory.Build.props`, `AppMetadata.cs`, `LogReportExporter.cs`, and `Upuaut.Setup.exe`.
+- Hardened `WindowsStatusLookup` and exception intelligence to provide comprehensive plain-language debugging hints and remediation strategies.
+- Refined Scout packet inspection tape with dedicated tabs for TLS/QUIC security handshakes and DNS transaction insights.
+
+### Verification
+
+- `dotnet build Upuaut.sln -c Release` completed with 0 warnings and 0 errors.
+- Automated suite passed: 179 tests across all projects with 0 failures and 0 skipped.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added

@@ -11,6 +11,7 @@
 @inject ScoutManager ScoutService
 @inject IJSRuntime JSRuntime
 @inject Upuaut.UI.Shared.InvestigationContext Investigation
+@inject ToastService ToastService
 @inject Microsoft.Extensions.Logging.ILogger<Scout> Logger
 @implements IDisposable
 
@@ -114,6 +115,30 @@
         </div>
     </div>
 
+    <!-- Real-Time Top Network Talkers & Throughput Sparklines -->
+    @if (ScoutService.GetTopTalkerMetrics(4) is { Count: > 0 } talkers && talkers.Any(t => t.TotalBytesPerSec > 0 || t.CumulativeBytes > 0))
+    {
+        <div class="top-talkers-strip">
+            @foreach (var talker in talkers)
+            {
+                <div class="talker-card" @onclick="@(() => SetProcess(talker.ProcessName))" style="cursor: pointer;" title="Filter wire tape by @talker.ProcessName">
+                    <div class="talker-head">
+                        <span class="talker-name">@talker.ProcessName</span>
+                        <span class="talker-rate">@((talker.TotalBytesPerSec / 1024.0).ToString("F1")) KB/s</span>
+                    </div>
+                    <div class="talker-sparkline-box">
+                        <svg class="sparkline-svg" viewBox="0 0 80 20" preserveAspectRatio="none">
+                            @if (!string.IsNullOrEmpty(talker.SparklineSvgPath))
+                            {
+                                <path class="sparkline-line" d="@talker.SparklineSvgPath" />
+                            }
+                        </svg>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
     <!-- Filter & Search Ribbon -->
     <div class="filter-ribbon">
         <!-- Protocol Pills -->
@@ -145,6 +170,7 @@
             </button>
             <button class="pill-btn @(_selectedProtocol == NetworkProtocol.IPv6 ? "pill-info-active" : "")" @onclick="@(() => SetProtocol(NetworkProtocol.IPv6))">IPv6</button>
             <button class="pill-btn @(_selectedProtocol == NetworkProtocol.ICMPv6 ? "pill-info-active" : "")" @onclick="@(() => SetProtocol(NetworkProtocol.ICMPv6))">ICMPv6</button>
+            <button class="pill-btn @(_selectedProtocol == NetworkProtocol.QUIC ? "pill-info-active" : "")" @onclick="@(() => SetProtocol(NetworkProtocol.QUIC))">QUIC</button>
         </div>
 
         <!-- Process Filter Dropdown -->
@@ -184,7 +210,7 @@
         <label><span>DISPLAY FILTER <small>(common Wireshark-style fields; combine with &&)</small></span><input class="upuaut-search-input" @bind="_displayFilter" @bind:event="oninput" @bind:after="ApplyFilters" placeholder="ip.src == 10.0.0.1 && tcp.port == 443" /></label>
         <select class="upuaut-select" value="" @onchange="OnSavedFilterSelected"><option value="">Saved filters…</option>@foreach (var saved in _savedFilters) { <option value="@saved">@saved</option> }</select>
         <label class="switch-container"><input type="checkbox" @bind="_useSharedTimeWindow" @bind:after="ApplyFilters" /><span class="switch-label">Shared time window</span></label>
-        <button class="pill-btn" @onclick="SaveFilterAsync">Save filter</button><button class="pill-btn" @onclick="OpenCapture">Open PCAPNG</button><button class="pill-btn" @onclick="SaveCapture">Save PCAPNG</button>
+        <button class="pill-btn" @onclick="SaveFilterAsync">Save filter</button><button class="pill-btn" @onclick="OpenCapture">Open PCAPNG</button><button class="pill-btn" @onclick="SaveFullCapture">Save Full PCAPNG</button><button class="pill-btn" @onclick="SaveFilteredCapture">Export Filtered PCAPNG</button>
         @if (_offlineFrames is not null) { <button class="pill-btn" @onclick="CloseOfflineCapture">Return to live buffer</button> }
         <span class="scout-buffer-note">@_stats.CaptureFiltered filtered · @_stats.BufferEvictions overwritten by FIFO · buffer @_stats.BufferCapacity.ToString("N0") · @_stats.CaptureDuration elapsed</span>
         @if (!string.IsNullOrEmpty(_filterError)) { <span class="scout-filter-error">@_filterError</span> }
@@ -193,7 +219,48 @@
     @if (_activeView == "conversations")
     {
         <div class="scout-conversation-list"><table class="upuaut-table"><thead><tr><th>Protocol</th><th>Endpoint A</th><th>Endpoint B</th><th>Frames</th><th>Bytes</th><th>Last seen</th><th></th></tr></thead><tbody>
-        @foreach (var c in _conversations) { <tr @onclick="() => SelectConversation(c)"><td>@c.Protocol</td><td>@c.EndpointA</td><td>@c.EndpointB</td><td>@c.PacketCount</td><td>@FormatBytes(c.Bytes)</td><td>@c.LastSeen.ToLocalTime().ToString("HH:mm:ss.fff")</td><td>@if (c.Protocol == NetworkProtocol.TCP) { <button class="pill-btn" @onclick="() => FollowStream(c)" @onclick:stopPropagation="true">Follow</button> }</td></tr> }
+        @foreach (var c in _conversations) {
+            <tr @onclick="() => SelectConversation(c)">
+                <td>
+                    @c.Protocol
+                    @if (c.DnsTransactions?.Count > 0)
+                    {
+                        <span class="badge-chip gold-chip" style="margin-left: 6px; font-size: 0.68rem;">DNS (@c.DnsTransactions.Count pairs)</span>
+                    }
+                </td>
+                <td>@c.EndpointA</td>
+                <td>@c.EndpointB</td>
+                <td>@c.PacketCount</td>
+                <td>@FormatBytes(c.Bytes)</td>
+                <td>@c.LastSeen.ToLocalTime().ToString("HH:mm:ss.fff")</td>
+                <td>
+                    @if (c.Protocol == NetworkProtocol.TCP) {
+                        <button class="pill-btn" @onclick="() => FollowStream(c)" @onclick:stopPropagation="true">Follow</button>
+                    }
+                </td>
+            </tr>
+            @if (c.DnsTransactions?.Count > 0 && _selectedConversationKey == c.Key)
+            {
+                <tr>
+                    <td colspan="7" style="background: rgba(9, 10, 13, 0.88); padding: 0.75rem 1rem; border-left: 3px solid var(--upuaut-gold);">
+                        <div class="dns-transaction-list">
+                            <div style="font-size: 0.75rem; font-weight: 700; color: var(--upuaut-gold); margin-bottom: 0.5rem; letter-spacing: 0.05em;">
+                                ✦ PAIRED DNS TRANSACTIONS (TXID // QUERY // RTT // ANSWERS):
+                            </div>
+                            @foreach (var tx in c.DnsTransactions)
+                            {
+                                <div class="dns-tx-row" style="display: flex; gap: 1rem; font-family: var(--font-mono); font-size: 0.8rem; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
+                                    <span style="color: var(--upuaut-gold); min-width: 65px;">0x@tx.TransactionId.ToString("X4")</span>
+                                    <span style="color: #60A5FA; min-width: 200px;">@tx.QueryName</span>
+                                    <span style="color: #34D399; min-width: 80px;">@(tx.Rtt.HasValue ? $"{tx.Rtt.Value.TotalMilliseconds:F1} ms" : "No reply")</span>
+                                    <span style="color: var(--upuaut-text-dim); flex: 1;">@(tx.Answers.Count > 0 ? string.Join(", ", tx.Answers) : tx.ResponseCode ?? "—")</span>
+                                </div>
+                            }
+                        </div>
+                    </td>
+                </tr>
+            }
+        }
         </tbody></table></div>
     }
     else
@@ -366,15 +433,159 @@
                                     <span class="tech-key">SOURCE</span>
                                     <span class="socket-ip">@_selectedFrame.SourceIp</span>
                                     <span class="socket-port">Port @(_selectedFrame.SourcePort?.ToString() ?? "—")</span>
+                                    @if (_selectedFrame.SourceGeo is { IsPrivateOrLocal: false, CountryCode: not null } sGeo)
+                                    {
+                                        <div style="font-size: 0.72rem; color: var(--upuaut-gold); margin-top: 0.25rem;">
+                                            @sGeo.FlagEmoji @sGeo.CountryName (@(sGeo.Organization ?? sGeo.Category))
+                                        </div>
+                                    }
                                 </div>
                                 <div class="socket-arrow">&rarr;</div>
                                 <div class="socket-box">
                                     <span class="tech-key">DESTINATION</span>
                                     <span class="socket-ip">@_selectedFrame.DestinationIp</span>
                                     <span class="socket-port">Port @(_selectedFrame.DestinationPort?.ToString() ?? "—")</span>
+                                    @if (_selectedFrame.DestinationGeo is { IsPrivateOrLocal: false, CountryCode: not null } dGeo)
+                                    {
+                                        <div style="font-size: 0.72rem; color: var(--upuaut-gold); margin-top: 0.25rem;">
+                                            @dGeo.FlagEmoji @dGeo.CountryName (@(dGeo.Organization ?? dGeo.Category))
+                                        </div>
+                                    }
                                 </div>
                             </div>
                         </div>
+
+                        @if (_selectedFrame.TlsInfo is { } tls)
+                        {
+                            <div class="section-block" style="border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 8px; padding: 0.85rem; background: rgba(14, 18, 24, 0.85);">
+                                <h4 class="section-title" style="color: var(--upuaut-gold); display: flex; align-items: center; gap: 0.5rem; margin-top: 0;">
+                                    <span>🔐 TLS Handshake &amp; Cryptography</span>
+                                    <span class="badge-chip gold-chip" style="margin-left: auto;">@(tls.TlsVersion ?? "TLS")</span>
+                                </h4>
+                                <div class="tech-grid">
+                                    @if (!string.IsNullOrEmpty(tls.SniHostname))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                                                <span class="tech-key">SERVER NAME (SNI)</span>
+                                                <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(tls.SniHostname, "SNI Hostname")'>📋 Copy</button>
+                                            </div>
+                                            <span class="tech-val gold-accent" style="font-size: 0.95rem; font-weight: 700;">@tls.SniHostname</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.Ja3Hash))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                                                <span class="tech-key">JA3 CLIENT FINGERPRINT (MD5)</span>
+                                                <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(tls.Ja3Hash, "JA3 MD5 Fingerprint")'>📋 Copy</button>
+                                            </div>
+                                            <span class="tech-val mono-text" style="color: #60A5FA; word-break: break-all;">@tls.Ja3Hash</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.Ja4Hash))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                                                <span class="tech-key">JA4 FINGERPRINT</span>
+                                                <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(tls.Ja4Hash, "JA4 Fingerprint")'>📋 Copy</button>
+                                            </div>
+                                            <span class="tech-val mono-text" style="color: #34D399; word-break: break-all;">@tls.Ja4Hash</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.CipherSuiteName))
+                                    {
+                                        <div class="tech-item">
+                                            <span class="tech-key">CIPHER SUITE</span>
+                                            <span class="tech-val mono-text">@tls.CipherSuiteName</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.Alpn))
+                                    {
+                                        <div class="tech-item">
+                                            <span class="tech-key">ALPN PROTOCOLS</span>
+                                            <span class="tech-val">@tls.Alpn</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.CertificateSubject))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                                                <span class="tech-key">CERTIFICATE SUBJECT</span>
+                                                <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(tls.CertificateSubject, "Certificate Subject")'>📋 Copy</button>
+                                            </div>
+                                            <span class="tech-val mono-text">@tls.CertificateSubject</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.CertificateIssuer))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <span class="tech-key">CERTIFICATE ISSUER</span>
+                                            <span class="tech-val mono-text">@tls.CertificateIssuer</span>
+                                        </div>
+                                    }
+                                    @if (tls.CertificateSans.Count > 0)
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                                                <span class="tech-key">SUBJECT ALTERNATIVE NAMES (SANS)</span>
+                                                <button class="cli-copy-btn" @onclick='() => CopyTextWithToastAsync(string.Join(", ", tls.CertificateSans), "Certificate SANs")'>📋 Copy</button>
+                                            </div>
+                                            <span class="tech-val mono-text" style="font-size: 0.75rem;">@string.Join(", ", tls.CertificateSans)</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(tls.AlertDescription))
+                                    {
+                                        <div class="tech-item" style="grid-column: span 2;">
+                                            <span class="tech-key">TLS ALERT NOTICE</span>
+                                            <span class="tech-val" style="color: #EF4444; font-weight: 700;">@tls.AlertDescription (@tls.AlertLevel)</span>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_selectedFrame.QuicInfo is { } quic)
+                        {
+                            <div class="section-block" style="border: 1px solid rgba(52, 211, 153, 0.45); border-radius: 8px; padding: 0.85rem; background: rgba(14, 18, 24, 0.85);">
+                                <h4 class="section-title" style="color: #34D399; display: flex; align-items: center; gap: 0.5rem; margin-top: 0;">
+                                    <span>⚡ QUIC Transport Telemetry (RFC 9000)</span>
+                                    <span class="badge-chip" style="margin-left: auto; border: 1px solid #34D399; color: #34D399;">@quic.PacketType</span>
+                                </h4>
+                                <div class="tech-grid">
+                                    <div class="tech-item">
+                                        <span class="tech-key">VERSION</span>
+                                        <span class="tech-val mono-text">@(quic.VersionName ?? "v1")</span>
+                                    </div>
+                                    @if (!string.IsNullOrEmpty(quic.DestinationConnectionId))
+                                    {
+                                        <div class="tech-item">
+                                            <span class="tech-key">DESTINATION CID (DCID)</span>
+                                            <span class="tech-val mono-text">@quic.DestinationConnectionId</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrEmpty(quic.SourceConnectionId))
+                                    {
+                                        <div class="tech-item">
+                                            <span class="tech-key">SOURCE CID (SCID)</span>
+                                            <span class="tech-val mono-text">@quic.SourceConnectionId</span>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        @if (_selectedFrame.DestinationPort == 80 || _selectedFrame.DestinationPort == 443 || _selectedFrame.DestinationPort == 8080 || _selectedFrame.DestinationPort == 8443 || _selectedFrame.TlsInfo is not null)
+                        {
+                            <div class="forensic-actions-row" style="display: flex; gap: 8px; margin-bottom: 0.75rem;">
+                                <button class="pill-btn" @onclick="CopyAsCurlAsync" title="Generate and copy cURL command line">
+                                    <span>⚡</span> Copy as cURL
+                                </button>
+                                <button class="pill-btn" @onclick="CopyAsPowerShellAsync" title="Generate and copy PowerShell Invoke-WebRequest">
+                                    <span>💻</span> Copy as PowerShell
+                                </button>
+                            </div>
+                        }
 
                         <div class="section-block">
                             <h4 class="section-title">Decoded protocol layers</h4>
@@ -542,6 +753,12 @@
         ApplyFilters();
     }
 
+    private void SetProcess(string? proc)
+    {
+        _selectedProcess = proc ?? string.Empty;
+        ApplyFilters();
+    }
+
     private void OnSearchChanged(ChangeEventArgs e)
     {
         _searchFilter = e.Value?.ToString() ?? "";
@@ -634,10 +851,13 @@
             frame.Interpretation?.Recommendations);
     }
 
+    private string? _selectedConversationKey;
+
     private void SelectConversation(PacketConversation conversation)
     {
+        _selectedConversationKey = _selectedConversationKey == conversation.Key ? null : conversation.Key;
         _filteredFrames = conversation.Frames.OrderByDescending(f => f.Timestamp).ToList();
-        _selectedFrame = _filteredFrames.FirstOrDefault(); _activeView = "packets";
+        _selectedFrame = _filteredFrames.FirstOrDefault();
         if (_selectedFrame is not null) Investigation.Select(_selectedFrame);
     }
 
@@ -676,12 +896,66 @@
         catch (Exception ex) { _filterError = $"Could not open capture: {ex.Message}"; }
     }
 
-    private void SaveCapture()
+    private void SaveFullCapture()
+    {
+        var frames = _offlineFrames ?? ScoutService.GetRecentFrames(maxFrames: ScoutService.BufferCapacity);
+        SaveCaptureToFile(frames, "Full PCAP-NG capture");
+    }
+
+    private void SaveFilteredCapture()
+    {
+        var frames = QueryFilteredFrames();
+        SaveCaptureToFile(frames, "Filtered PCAP-NG capture");
+    }
+
+    private void SaveCaptureToFile(IReadOnlyList<PacketFrame> frames, string label)
     {
         var dialog = new SaveFileDialog { Filter = "PCAPNG capture (*.pcapng)|*.pcapng", DefaultExt = ".pcapng", FileName = $"upuaut-{DateTime.Now:yyyyMMdd-HHmmss}.pcapng" };
         if (dialog.ShowDialog() != true) return;
-        try { PcapNgFile.Write(dialog.FileName, QueryFilteredFrames()); }
-        catch (Exception ex) { _filterError = $"Could not save capture: {ex.Message}"; }
+        try
+        {
+            PcapNgFile.Write(dialog.FileName, frames);
+            ToastService.Notify($"Exported {frames.Count:N0} frames to {Path.GetFileName(dialog.FileName)}", label);
+        }
+        catch (Exception ex)
+        {
+            _filterError = $"Could not save capture: {ex.Message}";
+            ToastService.Notify($"Could not save capture: {ex.Message}", "CAPTURE EXPORT FAILED", ToastLevel.Error);
+        }
+    }
+
+    private async Task CopyTextWithToastAsync(string? text, string label)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("upuautLogEditor.copyText", text);
+            ToastService.Notify($"Copied {label} to clipboard: {text[..Math.Min(text.Length, 45)]}{(text.Length > 45 ? "..." : "")}", "FORENSIC ARTIFACT COPIED");
+        }
+        catch (Exception ex)
+        {
+            ToastService.Notify($"Copy failed: {ex.Message}", "CLIPBOARD ERROR", ToastLevel.Error);
+        }
+    }
+
+    private async Task CopyAsCurlAsync()
+    {
+        if (_selectedFrame == null) return;
+        var host = _selectedFrame.TlsInfo?.SniHostname ?? _selectedFrame.DestinationIp;
+        var scheme = (_selectedFrame.DestinationPort == 443 || _selectedFrame.TlsInfo != null) ? "https" : "http";
+        var portStr = (_selectedFrame.DestinationPort == 80 || _selectedFrame.DestinationPort == 443 || !_selectedFrame.DestinationPort.HasValue) ? "" : $":{_selectedFrame.DestinationPort}";
+        var curl = $"curl -k -v -H \"Host: {host}\" \"{scheme}://{_selectedFrame.DestinationIp}{portStr}/\"";
+        await CopyTextWithToastAsync(curl, "cURL command");
+    }
+
+    private async Task CopyAsPowerShellAsync()
+    {
+        if (_selectedFrame == null) return;
+        var host = _selectedFrame.TlsInfo?.SniHostname ?? _selectedFrame.DestinationIp;
+        var scheme = (_selectedFrame.DestinationPort == 443 || _selectedFrame.TlsInfo != null) ? "https" : "http";
+        var portStr = (_selectedFrame.DestinationPort == 80 || _selectedFrame.DestinationPort == 443 || !_selectedFrame.DestinationPort.HasValue) ? "" : $":{_selectedFrame.DestinationPort}";
+        var ps = $"Invoke-WebRequest -Uri \"{scheme}://{_selectedFrame.DestinationIp}{portStr}/\" -Headers @{{ \"Host\" = \"{host}\" }} -SkipCertificateCheck";
+        await CopyTextWithToastAsync(ps, "PowerShell Invoke-WebRequest");
     }
 
     private void CloseOfflineCapture() { _offlineFrames = null; ApplyFilters(); }

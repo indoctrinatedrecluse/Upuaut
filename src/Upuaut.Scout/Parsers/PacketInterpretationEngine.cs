@@ -39,8 +39,48 @@ internal static class PacketInterpretationEngine
             case NetworkProtocol.TLS:
                 category = "Encrypted web traffic"; headline = "TLS handshake or record"; summary = "TLS framing was identified. Application data is encrypted and cannot be interpreted from this packet alone.";
                 tags.Add("encrypted");
-                if (TryGetPayload(frame, out var tlsBytes, out var tlsOffset, out var tlsLength)) DecodeTlsClientHello(tlsBytes, tlsOffset, tlsLength, evidence, ref headline);
-                advice.Add("Use the handshake and flow context to inspect negotiated TLS details; encrypted application data remains opaque here."); break;
+                if (frame.TlsInfo is not null)
+                {
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.SniHostname))
+                    {
+                        evidence.Add(new("TLS server name (SNI)", frame.TlsInfo.SniHostname, "Server Name Indication hostname advertised by the client."));
+                        headline = $"TLS handshake for {frame.TlsInfo.SniHostname}";
+                    }
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.TlsVersion))
+                        evidence.Add(new("TLS version", frame.TlsInfo.TlsVersion, "Protocol version indicated in record/handshake."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.Ja3Hash))
+                        evidence.Add(new("JA3 fingerprint", frame.TlsInfo.Ja3Hash, "MD5 hash of client SSLVersion, Ciphers, Extensions, EllipticCurves, PointFormats."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.Ja4Hash))
+                        evidence.Add(new("JA4 fingerprint", frame.TlsInfo.Ja4Hash, "Standardized JA4 client fingerprint."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.CipherSuiteName))
+                        evidence.Add(new("Cipher suite", frame.TlsInfo.CipherSuiteName, "Negotiated or advertised cryptographic cipher suite."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.Alpn))
+                        evidence.Add(new("ALPN protocols", frame.TlsInfo.Alpn, "Application-Layer Protocol Negotiation values."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.CertificateSubject))
+                        evidence.Add(new("Certificate subject", frame.TlsInfo.CertificateSubject, "Subject CN in the server X.509 certificate."));
+                    if (!string.IsNullOrEmpty(frame.TlsInfo.CertificateIssuer))
+                        evidence.Add(new("Certificate issuer", frame.TlsInfo.CertificateIssuer, "Certificate Authority (CA) that issued the certificate."));
+                    if (frame.TlsInfo.CertificateSans.Count > 0)
+                        evidence.Add(new("Subject Alternative Names", string.Join(", ", frame.TlsInfo.CertificateSans.Take(5)), "SAN domains valid for this certificate."));
+                }
+                else if (TryGetPayload(frame, out var tlsBytes, out var tlsOffset, out var tlsLength))
+                {
+                    DecodeTlsClientHello(tlsBytes, tlsOffset, tlsLength, evidence, ref headline);
+                }
+                advice.Add("Use the handshake and flow context to inspect negotiated TLS details; encrypted application data remains opaque here.");
+                break;
+            case NetworkProtocol.QUIC:
+                category = "Modern web transport"; headline = $"QUIC {frame.QuicInfo?.PacketType.ToString() ?? "datagram"}";
+                summary = "QUIC (RFC 9000 / HTTP/3) multiplexed transport datagram over UDP.";
+                tags.Add("quic"); tags.Add("http3");
+                if (frame.QuicInfo is not null)
+                {
+                    if (frame.QuicInfo.VersionName is not null) evidence.Add(new("QUIC version", frame.QuicInfo.VersionName, "Protocol version from Long Header."));
+                    if (frame.QuicInfo.DestinationConnectionId is not null) evidence.Add(new("Destination Connection ID (DCID)", frame.QuicInfo.DestinationConnectionId, "Routing identifier for peer connection."));
+                    if (frame.QuicInfo.SourceConnectionId is not null) evidence.Add(new("Source Connection ID (SCID)", frame.QuicInfo.SourceConnectionId, "Routing identifier for source connection."));
+                }
+                advice.Add("QUIC encrypts transport parameters and payload frames with TLS 1.3 keys; inspect connection IDs for flow correlation.");
+                break;
             case NetworkProtocol.TCP when frame.TcpFlags is { } flags && (flags & 0x04) != 0:
                 category = "Connection lifecycle"; headline = "TCP reset observed"; summary = "This TCP segment carries RST. It indicates an abrupt reset, but does not by itself identify which endpoint or condition caused it.";
                 tags.Add("tcp-reset"); advice.Add("Inspect both directions and preceding handshake/data packets before attributing the reset to an application, firewall, or remote host."); break;
@@ -55,6 +95,10 @@ internal static class PacketInterpretationEngine
 
         if (frame.IpTtl is { } ttl) evidence.Add(new("TTL / hop limit", ttl.ToString(), "Remaining network hop limit in the IP header."));
         if (frame.TcpFlags is { } tcpFlags) evidence.Add(new("TCP flags", string.Join(", ", new[] { (0x02,"SYN"),(0x10,"ACK"),(0x01,"FIN"),(0x04,"RST"),(0x08,"PSH"),(0x20,"URG") }.Where(x => (tcpFlags & x.Item1) != 0).Select(x => x.Item2)), "Control bits set on this TCP segment."));
+        if (frame.SourceGeo is { IsPrivateOrLocal: false, CountryCode: not null })
+            evidence.Add(new("Source geo / ASN", $"{frame.SourceGeo.FlagEmoji} {frame.SourceGeo.CountryName} ({frame.SourceGeo.Organization ?? frame.SourceGeo.Asn})", "Offline geolocation and Autonomous System mapping."));
+        if (frame.DestinationGeo is { IsPrivateOrLocal: false, CountryCode: not null })
+            evidence.Add(new("Destination geo / ASN", $"{frame.DestinationGeo.FlagEmoji} {frame.DestinationGeo.CountryName} ({frame.DestinationGeo.Organization ?? frame.DestinationGeo.Asn})", "Offline geolocation and Autonomous System mapping."));
         return new PacketInterpretation { Category = category, Headline = headline, Summary = summary, Tags = tags, Evidence = evidence, Recommendations = advice, RuleMatchStrength = frame.Protocol is NetworkProtocol.DNS or NetworkProtocol.HTTP or NetworkProtocol.TLS ? 90 : 75, MatchBasis = "Deterministic protocol and header-field match; this describes the observed frame, not intent or threat probability." };
     }
 

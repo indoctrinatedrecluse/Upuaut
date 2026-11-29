@@ -80,12 +80,20 @@ public sealed class CrashArtifactAnalyzer(ILogParsingEngine logParser, ILogAnaly
 
         var appName = FindField(fields, "AppName", "NsAppName", "ApplicationName");
         var eventType = FindField(fields, "EventType", "FriendlyEventName");
+        var arch = FindField(fields, "Architecture", "ProcessorArchitecture", "TargetArch", "Bitness", "OSArchitecture");
+        if (string.IsNullOrEmpty(arch))
+        {
+            if (allText.Contains("x64", StringComparison.OrdinalIgnoreCase) || allText.Contains("AMD64", StringComparison.OrdinalIgnoreCase)) arch = "x64";
+            else if (allText.Contains("x86", StringComparison.OrdinalIgnoreCase) || allText.Contains("WOW64", StringComparison.OrdinalIgnoreCase)) arch = "x86";
+            else if (allText.Contains("ARM64", StringComparison.OrdinalIgnoreCase)) arch = "ARM64";
+        }
+
         var summary = string.Join(" · ", new[] { "Windows Error Reporting report", eventType, appName }.Where(value => !string.IsNullOrWhiteSpace(value)));
         if (document.Entries.Count == 0) summary += " · No structured records were extracted; the source remains available in the findings list.";
         var warnings = document.Warnings.ToList();
         if (document.Entries.Count > MaximumWerFindings) warnings.Add($"Only the first {MaximumWerFindings} report entries are shown in this view.");
         return new(Path.GetFileName(path), path, document.ByteLength, CrashArtifactKind.WindowsErrorReport, summary,
-            null, FindField(fields, "OSVersion", "WindowsVersion", "OsVersion"), null, null, null, [], [], [], findings,
+            arch, FindField(fields, "OSVersion", "WindowsVersion", "OsVersion"), null, null, null, [], [], [], findings,
             logEvidence, fields, warnings);
     }
 
@@ -180,14 +188,15 @@ public sealed class CrashArtifactAnalyzer(ILogParsingEngine logParser, ILogAnaly
         };
         var explanation = code switch
         {
-            0xC0000005 => "An access violation records an invalid memory access. The exception parameters may distinguish a read, write, or execute access and identify the referenced address; it does not by itself identify the responsible component.",
+            0xC0000005 => "An access violation records an invalid memory access. The thread attempted to read, write, or execute from an unmapped or protected virtual memory address.",
             0xC0000006 => "An in-page error occurred while the process attempted to page memory into its address space. The underlying I/O status and storage events are needed to explain the failure.",
-            0xC000001D => "The processor encountered an invalid instruction. Check the instruction address, loaded module, architecture compatibility, and whether executable code or memory was corrupted.",
-            0xC00000FD => "The thread exhausted its stack. Deep or recursive calls are possible explanations, but the stack trace and thread context are needed to distinguish them.",
-            0xC0000374 => "The process reported heap corruption. This is a symptom that may be detected after the original invalid write; the reporting instruction may not be the corrupting operation.",
-            0xC0000409 => "A fail-fast condition terminated the process. This status can represent several fast-fail checks; inspect the exception parameters and matching runtime or application diagnostics.",
-            0xE0434352 => "The process reported a CLR-managed exception through the Windows exception mechanism. The dump may need the matching .NET runtime DAC and managed stack data to identify the exception type and call path.",
-            0x80000003 => "A breakpoint exception was recorded. Debugger breakpoints can be intentional; establish whether the process had a debugger or explicitly raised a breakpoint before treating it as a crash cause.",
+            0xC000001D => "The processor encountered an invalid instruction. Check the instruction address, loaded module, architecture compatibility (e.g. AVX/AVX2 instruction sets), and code memory integrity.",
+            0xC00000FD => "The thread exhausted its allocated stack space. An unhandled recursion or excessively large stack allocation (stackalloc/alloca) exceeded the stack guard limit.",
+            0xC0000374 => "The process reported critical heap corruption. The NT heap manager detected invalid metadata, double-free, or a buffer overflow into an adjacent heap chunk.",
+            0xC0000409 => "A fail-fast condition terminated the process. A security check failed (such as /GS stack canary corruption or Control Flow Guard violation) or __fastfail() was invoked.",
+            0xE0434352 => "The process reported an unhandled CLR-managed exception through the native Windows structured exception mechanism.",
+            0x80000003 => "A breakpoint exception was recorded. Hardcoded DebugBreak(), assertion failure, or debugger trap encountered.",
+            0xC0000008 => "An invalid, closed, or uninitialized handle was passed to a Windows system call or closed a second time.",
             _ => null
         };
 
@@ -195,14 +204,70 @@ public sealed class CrashArtifactAnalyzer(ILogParsingEngine logParser, ILogAnaly
         {
             explanation = $"{statusInfo.Meaning} ({statusInfo.Category}).";
             checks.Add($"Native status symbolic name: {statusInfo.SymbolicName}.");
+            if (!string.IsNullOrEmpty(statusInfo.Remediation))
+            {
+                checks.Add($"Actionable guidance: {statusInfo.Remediation}");
+            }
         }
 
         if (explanation is null) return null;
-        if (code == 0xC0000005 && parameters.Count >= 2)
+
+        // Specific forensic remediation checks based on exception code
+        switch (code)
         {
-            var operation = parameters[0] switch { 0 => "read", 1 => "write", 8 => "execute", _ => $"operation {parameters[0]}" };
-            checks.Add($"The exception record identifies a {operation} involving address 0x{parameters[1]:X}.");
+            case 0xC0000005:
+                if (parameters.Count >= 2)
+                {
+                    var operation = parameters[0] switch { 0 => "read", 1 => "write", 8 => "execute (DEP violation)", _ => $"operation {parameters[0]}" };
+                    var targetAddr = parameters[1];
+                    checks.Add($"Exception context: Invalid {operation} operation targeting address 0x{targetAddr:X}.");
+                    if (targetAddr < 0x10000)
+                    {
+                        checks.Add("Null pointer dereference: target address is in the null page (0x0 - 0x10000). Inspect uninitialized pointers or missing null checks.");
+                    }
+                    else if (parameters[0] == 8)
+                    {
+                        checks.Add("DEP Violation: Execution attempted from non-executable memory page. Verify Data Execution Prevention settings and JIT buffer protection flags (PAGE_EXECUTE_READWRITE).");
+                    }
+                    else
+                    {
+                        checks.Add("Check for use-after-free, dangling pointer, or race condition where memory was deallocated by another thread.");
+                    }
+                }
+                break;
+
+            case 0xC00000FD:
+                checks.Add("Analyze thread call stack for unbounded recursion or cyclical callback sequences.");
+                checks.Add("Verify that stackalloc, alloca, or local buffer allocations do not exceed the thread's default 1 MB stack limit.");
+                break;
+
+            case 0xC0000409:
+                checks.Add("Security /GS stack canary overrun detected or __fastfail() invoked.");
+                checks.Add("Inspect string and memory copying routines (strcpy, sprintf, memcpy) writing to local stack buffers without bounds checking.");
+                checks.Add("Check compiler Control Flow Guard (CFG) or Return Flow Guard (RFG) violation.");
+                break;
+
+            case 0xE0434352:
+                checks.Add("Correlate with Windows Application Event Log for Event ID 1026 (.NET Runtime) containing the unhandled exception class and managed stack trace.");
+                checks.Add("Load dump in WinDbg with SOS extension and run '!pe' (PrintException) or '!clrstack' to inspect the managed exception object.");
+                break;
+
+            case 0xC0000374:
+                checks.Add("Memory heap corruption detected. Check for heap buffer overrun/underrun or double-free.");
+                checks.Add("Enable Pageheap via 'gflags.exe /p /enable <process>.exe' or Application Verifier to force an immediate crash at the point of corruption.");
+                break;
+
+            case 0xC000001D:
+                checks.Add("Verify CPU hardware capabilities against compiler optimization flags (e.g., AVX2 / FMA / BMI2 enabled on legacy CPU).");
+                checks.Add("Check instruction address (EIP/RIP) to ensure execution did not jump to corrupted memory or unmapped space.");
+                break;
+
+            case 0xC0000008:
+                checks.Add("Invalid handle usage: look for double-close bugs or passing uninitialized HANDLE variables to Win32 APIs.");
+                checks.Add("Enable Application Verifier (appverif.exe) Handle checks to catch the caller at the exact point of the invalid call.");
+                break;
         }
+
         return new(codeText, $"Exception {codeText}: {ExceptionName(code)}", explanation + $" Recorded thread: {threadId}; instruction address: 0x{address:X}.", checks);
     }
 

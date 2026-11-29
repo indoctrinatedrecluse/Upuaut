@@ -188,6 +188,47 @@ public sealed class WeigherEngine : IWeigherEngine
             ? 0
             : Math.Max(0, (int)Math.Round(100 * (1 - Math.Abs(nearest.Delta.TotalMilliseconds) / windowMs)));
 
+        int timeDeltaScore = proximityScore;
+        int entityMatchScore = 0;
+        if (nearest.Packet is not null && nearest.Basis.Count > 0)
+        {
+            bool hasPid = nearest.Basis.Any(b => b.StartsWith("Process ID", StringComparison.OrdinalIgnoreCase));
+            bool hasEndpoint = nearest.Basis.Any(b => b.StartsWith("Endpoint", StringComparison.OrdinalIgnoreCase) || b.StartsWith("DNS", StringComparison.OrdinalIgnoreCase));
+
+            if (hasPid && hasEndpoint) entityMatchScore = 100;
+            else if (hasPid) entityMatchScore = 80;
+            else if (hasEndpoint) entityMatchScore = 60;
+            else entityMatchScore = 30;
+        }
+
+        int overallConfidence = 0;
+        string confidenceTier = "Uncorrelated";
+
+        if (nearest.Packet is not null)
+        {
+            if (entityMatchScore > 0)
+            {
+                overallConfidence = (int)Math.Clamp(Math.Round(entityMatchScore * 0.60 + timeDeltaScore * 0.40), 0, 100);
+            }
+            else
+            {
+                overallConfidence = (int)Math.Clamp(Math.Round(timeDeltaScore * 0.50), 0, 50);
+            }
+
+            confidenceTier = overallConfidence switch
+            {
+                >= 85 => "Verified Match",
+                >= 65 => "High Probability",
+                >= 40 => "Moderate Lead",
+                _ => "Temporal Proximity Only"
+            };
+        }
+        else if (related.Log is not null)
+        {
+            overallConfidence = 30;
+            confidenceTier = "Log Neighborhood";
+        }
+
         return new TriageItem(
             Log: log,
             NearestPacket: nearest.Packet,
@@ -199,7 +240,11 @@ public sealed class WeigherEngine : IWeigherEngine
             RelatedLogDelta: related.Delta,
             PacketMatchBasis: nearest.Basis,
             RelatedLogCount: relatedCount,
-            PacketCandidatesReviewed: candidates.Count);
+            PacketCandidatesReviewed: candidates.Count,
+            TimeDeltaScore: timeDeltaScore,
+            EntityMatchScore: entityMatchScore,
+            OverallConfidence: overallConfidence,
+            ConfidenceTier: confidenceTier);
     }
 
     private static (LogRecord? Log, TimeSpan? Delta) FindNearestRelatedLog(

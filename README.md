@@ -225,7 +225,7 @@ dotnet test Upuaut.sln
 ## 📦 Packaging & Release
 
 Releases follow [Semantic Versioning](https://semver.org/) and match the `Version` declared in `Directory.Build.props`:
-1. Push a tag in the format `vMAJOR.MINOR.PATCH` (e.g. `v0.7.0`).
+1. Push a tag in the format `vMAJOR.MINOR.PATCH` (e.g. `v0.8.0`).
 2. The `Windows Release` GitHub Actions workflow compiles the self-contained Windows x64 desktop host and packages it with the themed setup installer (`Upuaut.Setup.exe`).
 3. The release workflow publishes `Upuaut-Setup-win-x64-vVERSION.zip` containing the installer and required setup media.
 4. See [installer/README.md](installer/README.md) for installer configuration and silent deployment flags.

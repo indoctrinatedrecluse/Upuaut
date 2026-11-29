@@ -35,6 +35,11 @@ public record PacketFrame
     public byte? TcpFlags { get; init; }
     public ushort? TcpWindow { get; init; }
     public string? DnsQueryName { get; init; }
+    public TlsMetadata? TlsInfo { get; init; }
+    public DnsMetadata? DnsInfo { get; init; }
+    public QuicMetadata? QuicInfo { get; init; }
+    public IpAttribution? SourceGeo { get; init; }
+    public IpAttribution? DestinationGeo { get; init; }
     public IReadOnlyList<PacketDetail> Details { get; init; } = Array.Empty<PacketDetail>();
     public PacketInterpretation? Interpretation { get; init; }
 }

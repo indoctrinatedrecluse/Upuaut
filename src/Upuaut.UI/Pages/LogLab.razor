@@ -18,6 +18,7 @@
 @inject ILogSearchPresetService SearchPresetService
 @inject CrashForensicsHandoff CrashHandoff
 @inject NavigationManager Navigation
+@inject ToastService ToastService
 @inject Microsoft.Extensions.Logging.ILogger<LogLab> Logger
 @inject Microsoft.JSInterop.IJSRuntime JS
 
@@ -186,6 +187,8 @@
             <button class="log-lab-tool-btn" @onclick="ResetEditor">RESET EDITOR</button>
             <button class="log-lab-tool-btn" @onclick="ExportMarkdown">SAVE REPORT · MD</button>
             <button class="log-lab-tool-btn" @onclick="ExportJson">SAVE REPORT · JSON</button>
+            <button class="log-lab-tool-btn" @onclick="ExportNdjson">EXPORT · NDJSON</button>
+            <button class="log-lab-tool-btn" @onclick="ExportOpenTelemetryJson">EXPORT · OPENTELEMETRY</button>
             <label class="log-wrap-toggle"><input type="checkbox" @bind="_wrapResults" /> WRAP RESULTS</label>
         </div>
 
@@ -826,13 +829,26 @@
     private LogSequenceAnalysisOptions SequenceOptions => new(_sequenceWindowMinutes, _sameComponentOnly);
     private void ExportMarkdown() => SaveReport("md", "Markdown report (*.md)|*.md", () => _document is null || _analysis is null ? string.Empty : ReportExporter.ExportMarkdown(_document, _analysis, _sequenceFindings, _timeline, SequenceOptions, ReportOptions));
     private void ExportJson() => SaveReport("json", "JSON report (*.json)|*.json", () => _document is null || _analysis is null ? string.Empty : ReportExporter.ExportJson(_document, _analysis, _sequenceFindings, _timeline, SequenceOptions, ReportOptions));
+    private void ExportNdjson() => SaveReport("ndjson", "Line-delimited JSON (*.ndjson)|*.ndjson", () => _document is null ? string.Empty : ReportExporter.ExportNdjson(_document));
+    private void ExportOpenTelemetryJson() => SaveReport("otel.json", "OpenTelemetry Log JSON (*.json)|*.json", () => _document is null ? string.Empty : ReportExporter.ExportOpenTelemetryJson(_document));
     private void SaveReport(string extension, string filter, Func<string> contentFactory)
     {
-        if (_document is null || _analysis is null) { _statusMessage = "Import a log before creating a report."; _isError = true; return; }
+        if (_document is null) { _statusMessage = "Import a log before creating a report."; _isError = true; return; }
         var dialog = new SaveFileDialog { Title = "Save Log Lab investigation report", Filter = filter, FileName = Path.GetFileNameWithoutExtension(_document.FileName) + $"-upuaut-report.{extension}", AddExtension = true, DefaultExt = extension };
         if (dialog.ShowDialog() != true) return;
-        try { File.WriteAllText(dialog.FileName, contentFactory()); _statusMessage = $"Saved report to {dialog.FileName}. Review log content before sharing."; _isError = false; }
-        catch (Exception ex) { _statusMessage = $"Could not save report: {ex.Message}"; _isError = true; }
+        try
+        {
+            File.WriteAllText(dialog.FileName, contentFactory());
+            _statusMessage = $"Saved report to {dialog.FileName}. Review log content before sharing.";
+            _isError = false;
+            ToastService.Notify($"Saved report to {Path.GetFileName(dialog.FileName)}", "REPORT SAVED");
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Could not save report: {ex.Message}";
+            _isError = true;
+            ToastService.Notify($"Could not save report: {ex.Message}", "EXPORT FAILED", ToastLevel.Error);
+        }
     }
     private static void OpenExternal(string url) => Upuaut.Core.Diagnostics.AppUrlLauncher.TryLaunchWebUrl(url);
     private static string FormatBytes(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024d * 1024d):0.#} MB" : $"{bytes / 1024d:0.#} KB";

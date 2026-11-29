@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Upuaut.Core.Diagnostics;
 using Upuaut.Core.Models;
 using Upuaut.Scout.Native;
 
@@ -57,6 +58,9 @@ public static class PacketParser
         byte? tcpFlags = null;
         ushort? tcpWindow = null;
         string? dnsName = null;
+        TlsMetadata? tlsInfo = null;
+        DnsMetadata? dnsInfo = null;
+        QuicMetadata? quicInfo = null;
         var details = new List<PacketDetail>
         {
             new("IPv4", "Version", "4"), new("IPv4", "Header length", $"{ipHeaderLength} bytes"),
@@ -125,13 +129,69 @@ public static class PacketParser
             if (srcPort == 53 || dstPort == 53)
             {
                 protocol = NetworkProtocol.DNS;
-                dnsName = TryExtractDnsQuery(buffer, payloadOffset + 2, Math.Max(0, payloadLength - 2));
-                summary = $"DNS (TCP) [{flagStr}] {srcPort} → {dstPort}";
+                dnsInfo = DnsDissector.Dissect(buffer, payloadOffset + 2, Math.Max(0, payloadLength - 2));
+                if (dnsInfo is not null)
+                {
+                    if (dnsInfo.Queries.Count > 0) dnsName = dnsInfo.Queries[0].Name;
+                    summary = dnsInfo.IsResponse
+                        ? $"DNS Response: {(dnsInfo.Answers.Count > 0 ? string.Join(", ", dnsInfo.Answers.Select(a => $"{a.Name} -> {a.Data}")) : dnsInfo.ResponseCode)} [{flagStr}] {srcPort} → {dstPort}"
+                        : !string.IsNullOrEmpty(dnsName)
+                            ? $"DNS Query: {dnsName} [{flagStr}] {srcPort} → {dstPort}"
+                            : $"DNS (TCP) [{flagStr}] {srcPort} → {dstPort}";
+                    details.Add(new PacketDetail("DNS", "Response code", dnsInfo.ResponseCode));
+                }
+                else
+                {
+                    dnsName = TryExtractDnsQuery(buffer, payloadOffset + 2, Math.Max(0, payloadLength - 2));
+                    summary = !string.IsNullOrEmpty(dnsName)
+                        ? $"DNS Query: {dnsName} [{flagStr}] {srcPort} → {dstPort}"
+                        : $"DNS (TCP) [{flagStr}] {srcPort} → {dstPort}";
+                }
             }
             else if (LooksLikeTls(buffer, payloadOffset, payloadLength))
             {
                 protocol = NetworkProtocol.TLS;
-                summary = $"TLS [{flagStr}] {srcPort} → {dstPort} Seq={seqNum} Ack={ackNum}";
+                tlsInfo = TlsDissector.Dissect(buffer, payloadOffset, payloadLength);
+                if (tlsInfo is not null)
+                {
+                    if (!string.IsNullOrEmpty(tlsInfo.SniHostname))
+                    {
+                        summary = $"TLS ClientHello SNI={tlsInfo.SniHostname} [{flagStr}] {srcPort} → {dstPort}";
+                        details.Add(new PacketDetail("TLS", "Server name (SNI)", tlsInfo.SniHostname));
+                        if (!string.IsNullOrEmpty(tlsInfo.Ja3Hash))
+                            details.Add(new PacketDetail("TLS", "JA3 fingerprint", tlsInfo.Ja3Hash));
+                        if (!string.IsNullOrEmpty(tlsInfo.Ja4Hash))
+                            details.Add(new PacketDetail("TLS", "JA4 fingerprint", tlsInfo.Ja4Hash));
+                    }
+                    else if (tlsInfo.HandshakeType == TlsHandshakeType.ServerHello)
+                    {
+                        summary = $"TLS ServerHello ({tlsInfo.TlsVersion ?? "TLS"}, {tlsInfo.CipherSuiteName ?? "Cipher"}) [{flagStr}] {srcPort} → {dstPort}";
+                        if (!string.IsNullOrEmpty(tlsInfo.CipherSuiteName))
+                            details.Add(new PacketDetail("TLS", "Selected cipher", tlsInfo.CipherSuiteName));
+                    }
+                    else if (tlsInfo.HandshakeType == TlsHandshakeType.Certificate)
+                    {
+                        summary = $"TLS Certificate [{flagStr}] {srcPort} → {dstPort}";
+                        if (!string.IsNullOrEmpty(tlsInfo.CertificateSubject))
+                            details.Add(new PacketDetail("TLS", "Subject", tlsInfo.CertificateSubject));
+                        if (!string.IsNullOrEmpty(tlsInfo.CertificateIssuer))
+                            details.Add(new PacketDetail("TLS", "Issuer", tlsInfo.CertificateIssuer));
+                    }
+                    else if (tlsInfo.RecordType == TlsRecordType.Alert)
+                    {
+                        hasErrorOrRetransmit = true;
+                        summary = $"TLS Alert: {tlsInfo.AlertDescription ?? "Unknown"} ({tlsInfo.AlertLevel ?? "Notice"}) [{flagStr}] {srcPort} → {dstPort}";
+                        details.Add(new PacketDetail("TLS", "Alert", $"{tlsInfo.AlertDescription} ({tlsInfo.AlertLevel})"));
+                    }
+                    else
+                    {
+                        summary = $"TLS ({tlsInfo.TlsVersion ?? "TLS"}) [{flagStr}] {srcPort} → {dstPort} Seq={seqNum} Ack={ackNum}";
+                    }
+                }
+                else
+                {
+                    summary = $"TLS [{flagStr}] {srcPort} → {dstPort} Seq={seqNum} Ack={ackNum}";
+                }
             }
             else if (LooksLikeHttp(buffer, payloadOffset, payloadLength))
             {
@@ -184,11 +244,34 @@ public static class PacketParser
             if (srcPort == 53 || dstPort == 53)
             {
                 protocol = NetworkProtocol.DNS;
-                var dnsQuery = TryExtractDnsQuery(buffer, payloadOffset, payloadLen);
-                dnsName = dnsQuery;
-                summary = !string.IsNullOrEmpty(dnsQuery)
-                    ? $"DNS Query: {dnsQuery} ({srcPort} → {dstPort})"
-                    : $"DNS Datagram ({srcPort} → {dstPort})";
+                dnsInfo = DnsDissector.Dissect(buffer, payloadOffset, payloadLen);
+                if (dnsInfo is not null)
+                {
+                    if (dnsInfo.Queries.Count > 0) dnsName = dnsInfo.Queries[0].Name;
+                    summary = dnsInfo.IsResponse
+                        ? $"DNS Response: {(dnsInfo.Answers.Count > 0 ? string.Join(", ", dnsInfo.Answers.Select(a => $"{a.Name} -> {a.Data}")) : dnsInfo.ResponseCode)} ({srcPort} → {dstPort})"
+                        : !string.IsNullOrEmpty(dnsName)
+                            ? $"DNS Query: {dnsName} ({srcPort} → {dstPort})"
+                            : $"DNS Datagram ({srcPort} → {dstPort})";
+                    details.Add(new PacketDetail("DNS", "Response code", dnsInfo.ResponseCode));
+                }
+                else
+                {
+                    var dnsQuery = TryExtractDnsQuery(buffer, payloadOffset, payloadLen);
+                    dnsName = dnsQuery;
+                    summary = !string.IsNullOrEmpty(dnsQuery)
+                        ? $"DNS Query: {dnsQuery} ({srcPort} → {dstPort})"
+                        : $"DNS Datagram ({srcPort} → {dstPort})";
+                }
+            }
+            else if ((srcPort == 443 || dstPort == 443) && QuicDissector.Dissect(buffer, payloadOffset, payloadLen) is { } quic)
+            {
+                protocol = NetworkProtocol.QUIC;
+                quicInfo = quic;
+                summary = $"QUIC {quic.PacketType} ({quic.VersionName ?? "RFC 9000"}) {srcPort} → {dstPort} Len={udpLen}";
+                details.Add(new PacketDetail("QUIC", "Packet type", quic.PacketType.ToString()));
+                if (quic.VersionName is not null) details.Add(new PacketDetail("QUIC", "Version", quic.VersionName));
+                if (quic.DestinationConnectionId is not null) details.Add(new PacketDetail("QUIC", "DCID", quic.DestinationConnectionId));
             }
             else
             {
@@ -247,6 +330,13 @@ public static class PacketParser
             processName = proc.ProcessName;
         }
 
+        var srcGeo = GeoIpLookup.Resolve(srcIp);
+        var dstGeo = GeoIpLookup.Resolve(dstIp);
+        if (!srcGeo.IsPrivateOrLocal && srcGeo.CountryCode is not null)
+            details.Add(new PacketDetail("GeoIP", "Source origin", $"{srcGeo.FlagEmoji} {srcGeo.CountryName} ({srcGeo.Organization ?? srcGeo.Category})"));
+        if (!dstGeo.IsPrivateOrLocal && dstGeo.CountryCode is not null)
+            details.Add(new PacketDetail("GeoIP", "Destination origin", $"{dstGeo.FlagEmoji} {dstGeo.CountryName} ({dstGeo.Organization ?? dstGeo.Category})"));
+
         return WithInterpretation(new PacketFrame
         {
             FrameNumber = frameIndex,
@@ -270,7 +360,13 @@ public static class PacketParser
             IpFragmentOffset = fragmentOffsetBytes, IpHeaderLength = ipHeaderLength,
             TransportHeaderLength = transportHeaderLength, TransportPayloadOffset = payloadOffsetForRaw,
             TcpSequenceNumber = tcpSequence, TcpAcknowledgmentNumber = tcpAck, TcpFlags = tcpFlags, TcpWindow = tcpWindow,
-            DnsQueryName = dnsName, Details = details
+            DnsQueryName = dnsName,
+            TlsInfo = tlsInfo,
+            DnsInfo = dnsInfo,
+            QuicInfo = quicInfo,
+            SourceGeo = srcGeo,
+            DestinationGeo = dstGeo,
+            Details = details
         });
     }
 
@@ -304,6 +400,7 @@ public static class PacketParser
         var transport = malformedExtensionChain ? NetworkProtocol.Unknown : next switch { 6 => NetworkProtocol.TCP, 17 => NetworkProtocol.UDP, 58 => NetworkProtocol.ICMPv6, _ => NetworkProtocol.Unknown };
         var protocol = transport; int? sourcePort = null, destinationPort = null; int? transportHeaderLength = null, payloadOffset = null;
         uint? sequence = null, ack = null; byte? flags = null; ushort? window = null; byte[]? payload = null; string? dns = null;
+        TlsMetadata? tlsInfo = null; DnsMetadata? dnsInfo = null; QuicMetadata? quicInfo = null;
         var summary = $"IPv6 protocol {next} ({source} → {destination})";
         if (malformedExtensionChain)
         {
@@ -320,8 +417,55 @@ public static class PacketParser
             transportHeaderLength = headerLength; payloadOffset = offset + headerLength;
             var payloadLengthTcp = totalLength - payloadOffset.Value;
             var flagNames = new[] { (0x02, "SYN"), (0x10, "ACK"), (0x01, "FIN"), (0x04, "RST"), (0x08, "PSH") }.Where(f => (flags.Value & f.Item1) != 0).Select(f => f.Item2);
-            if (sourcePort == 53 || destinationPort == 53) { protocol = NetworkProtocol.DNS; dns = TryExtractDnsQuery(buffer, payloadOffset.Value + 2, Math.Max(0, payloadLengthTcp - 2)); summary = $"DNS over TCP {sourcePort} → {destinationPort}"; }
-            else if (LooksLikeTls(buffer, payloadOffset.Value, payloadLengthTcp)) { protocol = NetworkProtocol.TLS; summary = $"TLS {sourcePort} → {destinationPort}"; }
+            if (sourcePort == 53 || destinationPort == 53)
+            {
+                protocol = NetworkProtocol.DNS;
+                dnsInfo = DnsDissector.Dissect(buffer, payloadOffset.Value + 2, Math.Max(0, payloadLengthTcp - 2));
+                if (dnsInfo is not null)
+                {
+                    if (dnsInfo.Queries.Count > 0) dns = dnsInfo.Queries[0].Name;
+                    summary = dnsInfo.IsResponse
+                        ? $"DNS Response: {(dnsInfo.Answers.Count > 0 ? string.Join(", ", dnsInfo.Answers.Select(a => $"{a.Name} -> {a.Data}")) : dnsInfo.ResponseCode)} [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort}"
+                        : !string.IsNullOrEmpty(dns)
+                            ? $"DNS Query: {dns} [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort}"
+                            : $"DNS over TCP {sourcePort} → {destinationPort}";
+                    details.Add(new PacketDetail("DNS", "Response code", dnsInfo.ResponseCode));
+                }
+                else
+                {
+                    dns = TryExtractDnsQuery(buffer, payloadOffset.Value + 2, Math.Max(0, payloadLengthTcp - 2));
+                    summary = $"DNS over TCP {sourcePort} → {destinationPort}";
+                }
+            }
+            else if (LooksLikeTls(buffer, payloadOffset.Value, payloadLengthTcp))
+            {
+                protocol = NetworkProtocol.TLS;
+                tlsInfo = TlsDissector.Dissect(buffer, payloadOffset.Value, payloadLengthTcp);
+                if (tlsInfo is not null)
+                {
+                    if (!string.IsNullOrEmpty(tlsInfo.SniHostname))
+                    {
+                        summary = $"TLS ClientHello SNI={tlsInfo.SniHostname} [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort}";
+                        details.Add(new PacketDetail("TLS", "Server name (SNI)", tlsInfo.SniHostname));
+                        if (!string.IsNullOrEmpty(tlsInfo.Ja3Hash))
+                            details.Add(new PacketDetail("TLS", "JA3 fingerprint", tlsInfo.Ja3Hash));
+                    }
+                    else if (tlsInfo.HandshakeType == TlsHandshakeType.ServerHello)
+                    {
+                        summary = $"TLS ServerHello ({tlsInfo.TlsVersion ?? "TLS"}, {tlsInfo.CipherSuiteName ?? "Cipher"}) [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort}";
+                        if (!string.IsNullOrEmpty(tlsInfo.CipherSuiteName))
+                            details.Add(new PacketDetail("TLS", "Selected cipher", tlsInfo.CipherSuiteName));
+                    }
+                    else
+                    {
+                        summary = $"TLS ({tlsInfo.TlsVersion ?? "TLS"}) [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort}";
+                    }
+                }
+                else
+                {
+                    summary = $"TLS {sourcePort} → {destinationPort}";
+                }
+            }
             else if (LooksLikeHttp(buffer, payloadOffset.Value, payloadLengthTcp)) { protocol = NetworkProtocol.HTTP; summary = $"HTTP {sourcePort} → {destinationPort}"; }
             else summary = $"TCP [{string.Join(",", flagNames)}] {sourcePort} → {destinationPort} Seq={sequence} Ack={ack}";
             if (malformedHeader) { summary += " [INVALID TCP HEADER LENGTH]"; details.Add(new PacketDetail("TCP", "Header length anomaly", "The declared data offset is outside 20 bytes and the captured segment length; the minimum 20-byte header was used.")); }
@@ -335,7 +479,34 @@ public static class PacketParser
             var malformedUdp = udpLength < 8 || udpLength > totalLength - offset;
             if (malformedUdp) udpLength = Math.Clamp(udpLength, 8, totalLength - offset);
             transportHeaderLength = 8; payloadOffset = offset + 8; var dataLength = udpLength - 8;
-            if (sourcePort == 53 || destinationPort == 53) { protocol = NetworkProtocol.DNS; dns = TryExtractDnsQuery(buffer, payloadOffset.Value, dataLength); summary = dns is null ? $"DNS UDP {sourcePort} → {destinationPort}" : $"DNS Query: {dns}"; }
+            if (sourcePort == 53 || destinationPort == 53)
+            {
+                protocol = NetworkProtocol.DNS;
+                dnsInfo = DnsDissector.Dissect(buffer, payloadOffset.Value, dataLength);
+                if (dnsInfo is not null)
+                {
+                    if (dnsInfo.Queries.Count > 0) dns = dnsInfo.Queries[0].Name;
+                    summary = dnsInfo.IsResponse
+                        ? $"DNS Response: {(dnsInfo.Answers.Count > 0 ? string.Join(", ", dnsInfo.Answers.Select(a => $"{a.Name} -> {a.Data}")) : dnsInfo.ResponseCode)} ({sourcePort} → {destinationPort})"
+                        : !string.IsNullOrEmpty(dns)
+                            ? $"DNS Query: {dns} ({sourcePort} → {destinationPort})"
+                            : $"DNS UDP ({sourcePort} → {destinationPort})";
+                    details.Add(new PacketDetail("DNS", "Response code", dnsInfo.ResponseCode));
+                }
+                else
+                {
+                    dns = TryExtractDnsQuery(buffer, payloadOffset.Value, dataLength);
+                    summary = dns is null ? $"DNS UDP {sourcePort} → {destinationPort}" : $"DNS Query: {dns}";
+                }
+            }
+            else if ((sourcePort == 443 || destinationPort == 443) && QuicDissector.Dissect(buffer, payloadOffset.Value, dataLength) is { } quic)
+            {
+                protocol = NetworkProtocol.QUIC;
+                quicInfo = quic;
+                summary = $"QUIC {quic.PacketType} ({quic.VersionName ?? "RFC 9000"}) {sourcePort} → {destinationPort} Len={udpLength}";
+                details.Add(new PacketDetail("QUIC", "Packet type", quic.PacketType.ToString()));
+                if (quic.VersionName is not null) details.Add(new PacketDetail("QUIC", "Version", quic.VersionName));
+            }
             else summary = $"UDP {sourcePort} → {destinationPort} Len={udpLength}";
             if (malformedUdp) { summary += " [INVALID UDP LENGTH]"; details.Add(new PacketDetail("UDP", "Length anomaly", "The declared datagram length is outside the captured transport bytes; the available bytes were parsed.")); }
             if (dataLength > 0) payload = buffer.AsSpan(payloadOffset.Value, Math.Min(dataLength, 512)).ToArray();
@@ -359,12 +530,20 @@ public static class PacketParser
             processName = proc.ProcessName;
         }
 
+        var srcGeo = GeoIpLookup.Resolve(source);
+        var dstGeo = GeoIpLookup.Resolve(destination);
+        if (!srcGeo.IsPrivateOrLocal && srcGeo.CountryCode is not null)
+            details.Add(new PacketDetail("GeoIP", "Source origin", $"{srcGeo.FlagEmoji} {srcGeo.CountryName} ({srcGeo.Organization ?? srcGeo.Category})"));
+        if (!dstGeo.IsPrivateOrLocal && dstGeo.CountryCode is not null)
+            details.Add(new PacketDetail("GeoIP", "Destination origin", $"{dstGeo.FlagEmoji} {dstGeo.CountryName} ({dstGeo.Organization ?? dstGeo.Category})"));
+
         return WithInterpretation(new PacketFrame { FrameNumber = frameIndex, Timestamp = DateTime.UtcNow, SourceIp = source, DestinationIp = destination, SourcePort = sourcePort,
             DestinationPort = destinationPort, Protocol = protocol == NetworkProtocol.Unknown ? NetworkProtocol.IPv6 : protocol, TransportProtocol = transport,
             TotalLength = totalLength, Summary = summary, ProcessId = processId, ProcessName = processName, Payload = payload, InterfaceName = interfaceName, CaptureLayer = "IPv6", RawData = buffer.AsSpan(0, totalLength).ToArray(),
             IpTtl = hopLimit, IpProtocolNumber = baseNextHeader, IpFragmentOffset = fragmentOffset, IpHeaderLength = offset, TransportHeaderLength = transportHeaderLength,
             TransportPayloadOffset = payloadOffset, TcpSequenceNumber = sequence, TcpAcknowledgmentNumber = ack, TcpFlags = flags, TcpWindow = window,
-            DnsQueryName = dns, HasErrorOrRetransmit = flags.HasValue && (flags.Value & 0x04) != 0, Details = details });
+            DnsQueryName = dns, TlsInfo = tlsInfo, DnsInfo = dnsInfo, QuicInfo = quicInfo, SourceGeo = srcGeo, DestinationGeo = dstGeo,
+            HasErrorOrRetransmit = flags.HasValue && (flags.Value & 0x04) != 0, Details = details });
     }
 
     private static uint ReadUInt32(byte[] buffer, int offset) => (uint)((buffer[offset] << 24) | (buffer[offset + 1] << 16) | (buffer[offset + 2] << 8) | buffer[offset + 3]);

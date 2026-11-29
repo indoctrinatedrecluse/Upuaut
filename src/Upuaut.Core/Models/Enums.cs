@@ -22,5 +22,6 @@ public enum NetworkProtocol
     TLS,
     HTTP,
     ARP,
-    ICMPv6
+    ICMPv6,
+    QUIC
 }

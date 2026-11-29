@@ -1,0 +1,261 @@
+@namespace Upuaut.UI.Components
+@using Upuaut.Core.Models
+@using Upuaut.Scout.Services
+@inject NavigationManager NavManager
+@inject ScoutManager ScoutService
+@inject AiSettingsDialogCoordinator AiSettings
+@inject IJSRuntime JSRuntime
+
+@if (IsOpen)
+{
+    <div class="cmd-palette-backdrop" @onclick="Close">
+        <div class="cmd-palette-modal" @onclick:stopPropagation="true">
+            <div class="cmd-palette-search-row">
+                <span class="cmd-palette-icon">⚲</span>
+                <input @ref="_inputRef"
+                       type="text"
+                       class="cmd-palette-input"
+                       placeholder="Type a command, realm (Scout, Chronicles), or process name..."
+                       @bind="_searchText"
+                       @bind:event="oninput"
+                       @onkeydown="HandleKeyDown" />
+                <kbd class="cmd-palette-esc" @onclick="Close">ESC</kbd>
+            </div>
+
+            <div class="cmd-palette-results">
+                @if (FilteredCommands.Count == 0)
+                {
+                    <div class="cmd-palette-empty">
+                        <span class="empty-icon">𓈖</span>
+                        <span>No commands, realms, or processes match "<strong>@_searchText</strong>"</span>
+                    </div>
+                }
+                else
+                {
+                    var grouped = FilteredCommands.GroupBy(c => c.Category);
+                    int globalIndex = 0;
+
+                    @foreach (var group in grouped)
+                    {
+                        <div class="cmd-group-header">@group.Key.ToUpperInvariant()</div>
+
+                        @foreach (var cmd in group)
+                        {
+                            int itemIndex = globalIndex++;
+                            bool isSelected = itemIndex == _selectedIndex;
+
+                            <div class="cmd-item @(isSelected ? "selected" : "")"
+                                 @onclick="@(() => ExecuteCommand(cmd))"
+                                 @onmouseenter="@(() => _selectedIndex = itemIndex)">
+                                <span class="cmd-item-icon">@cmd.Icon</span>
+                                <div class="cmd-item-text">
+                                    <div class="cmd-item-title">@cmd.Title</div>
+                                    @if (!string.IsNullOrEmpty(cmd.Subtitle))
+                                    {
+                                        <div class="cmd-item-sub">@cmd.Subtitle</div>
+                                    }
+                                </div>
+                                @if (!string.IsNullOrEmpty(cmd.Shortcut))
+                                {
+                                    <kbd class="cmd-item-shortcut">@cmd.Shortcut</kbd>
+                                }
+                            </div>
+                        }
+                    }
+                }
+            </div>
+
+            <div class="cmd-palette-footer">
+                <span>Navigate: <kbd>↑</kbd> <kbd>↓</kbd></span>
+                <span>Execute: <kbd>↵ Enter</kbd></span>
+                <span>Dismiss: <kbd>Esc</kbd></span>
+                <span class="cmd-footer-seal">UPUAUT // OMNI-SEARCH</span>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    public bool IsOpen { get; private set; }
+    private string _searchText = string.Empty;
+    private int _selectedIndex = 0;
+    private ElementReference _inputRef;
+    private List<string> _recentCommands = new();
+    private bool _historyLoaded;
+
+    public sealed record PaletteCommand(string Category, string Title, string? Subtitle, string Icon, string? Shortcut, Action Action);
+
+    public void Open()
+    {
+        IsOpen = true;
+        _searchText = string.Empty;
+        _selectedIndex = 0;
+        StateHasChanged();
+        _ = FocusInputAsync();
+        _ = ReloadHistoryAsync();
+    }
+
+    public void Close()
+    {
+        IsOpen = false;
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_historyLoaded)
+        {
+            _historyLoaded = true;
+            await ReloadHistoryAsync();
+        }
+    }
+
+    private async Task ReloadHistoryAsync()
+    {
+        try
+        {
+            var stored = await JSRuntime.InvokeAsync<string[]>("upuautPreferences.get", "upuaut.command_history");
+            if (stored != null)
+            {
+                _recentCommands = stored.Where(s => !string.IsNullOrWhiteSpace(s)).Take(5).ToList();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch { }
+    }
+
+    private async Task FocusInputAsync()
+    {
+        await Task.Delay(50);
+        try
+        {
+            await _inputRef.FocusAsync();
+        }
+        catch { }
+    }
+
+    private List<PaletteCommand> BuildAllCommands()
+    {
+        var baseList = new List<PaletteCommand>
+        {
+            // Navigation
+            new("Navigation", "Dashboard", "Overview, System Pulse & Top Talkers", "🏛️", "Ctrl+1", () => NavigateTo("/")),
+            new("Navigation", "The Scout", "Network Sniffer, Wire Tape & TLS Dissection", "🐺", "Ctrl+2", () => NavigateTo("/scout")),
+            new("Navigation", "Chronicles", "Windows Event Logs & Real-Time Kernel ETW", "📜", "Ctrl+3", () => NavigateTo("/chronicles")),
+            new("Navigation", "The Scales of Ma'at", "Cross-Domain Incident Correlation Engine", "⚖️", "Ctrl+4", () => NavigateTo("/weigher")),
+            new("Navigation", "Log Lab (Seshat)", "Textual Log Parsing & Custom Regex Extraction", "🔬", "Ctrl+5", () => NavigateTo("/loglab")),
+            new("Navigation", "Osiris Crash Forensics", "WER Minidump & AppCrash Exception Analyzer", "☥", "Ctrl+6", () => NavigateTo("/crashforensics")),
+            new("Navigation", "The Sacred Pantheon", "Egyptian Duat Lore, Deities & Guardians", "🌌", null, () => NavigateTo("/pantheon")),
+            new("Navigation", "Documentation & Architecture", "Complete Guide to Upuaut Features & Forensics", "📖", null, () => NavigateTo("/documentation")),
+            new("Navigation", "Architect Profile", "About Abhishek Mitra (indoctrinatedrecluse)", "👤", null, () => NavigateTo("/about")),
+
+            // Actions
+            new("Actions", "AI Configuration", "Configure shared AI models (Ollama, LM Studio, OpenAI)", "🤖", null, () => { Close(); AiSettings.Open(); }),
+            new("Actions", "Clear Wire Tape Buffer", "Purge all captured frames from memory", "🧹", null, () => { ScoutService.ClearBuffer(); Close(); }),
+            new("Actions", "Clear Top Talker Telemetry", "Reset process bandwidth statistics", "📊", null, () => { ScoutService.BandwidthTracker.Reset(); Close(); })
+        };
+
+        var list = new List<PaletteCommand>();
+
+        // Prepend Recent Commands if search query is empty
+        if (string.IsNullOrWhiteSpace(_searchText) && _recentCommands.Count > 0)
+        {
+            foreach (var title in _recentCommands)
+            {
+                var match = baseList.FirstOrDefault(c => c.Title == title);
+                if (match != null)
+                {
+                    list.Add(new("Recent Commands", match.Title, match.Subtitle ?? "Recently executed action", "⏱️", match.Shortcut, match.Action));
+                }
+            }
+        }
+
+        list.AddRange(baseList);
+
+        // Dynamically add top network talkers from Scout
+        try
+        {
+            var topTalkers = ScoutService.GetTopTalkerMetrics(6);
+            foreach (var talker in topTalkers)
+            {
+                if (!string.IsNullOrWhiteSpace(talker.ProcessName) && talker.ProcessName != "System / Unknown")
+                {
+                    string proc = talker.ProcessName;
+                    list.Add(new("Active Processes", $"Filter by {proc}", $"Attributed socket traffic · {(talker.TotalBytesPerSec / 1024.0):F1} KB/s", "🎯", null, () =>
+                    {
+                        NavigateTo($"/scout?process={Uri.EscapeDataString(proc)}");
+                    }));
+                }
+            }
+        }
+        catch { }
+
+        return list;
+    }
+
+    private IReadOnlyList<PaletteCommand> FilteredCommands
+    {
+        get
+        {
+            var all = BuildAllCommands();
+            if (string.IsNullOrWhiteSpace(_searchText))
+                return all;
+
+            var term = _searchText.Trim();
+            return all.Where(c =>
+                c.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (c.Subtitle?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                c.Category.Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+    }
+
+    private void HandleKeyDown(KeyboardEventArgs e)
+    {
+        var count = FilteredCommands.Count;
+        if (count == 0) return;
+
+        if (e.Key == "ArrowDown")
+        {
+            _selectedIndex = (_selectedIndex + 1) % count;
+        }
+        else if (e.Key == "ArrowUp")
+        {
+            _selectedIndex = (_selectedIndex - 1 + count) % count;
+        }
+        else if (e.Key == "Enter")
+        {
+            if (_selectedIndex >= 0 && _selectedIndex < count)
+            {
+                _ = ExecuteCommand(FilteredCommands[_selectedIndex]);
+            }
+        }
+        else if (e.Key == "Escape")
+        {
+            Close();
+        }
+    }
+
+    private async Task ExecuteCommand(PaletteCommand command)
+    {
+        Close();
+        try
+        {
+            _recentCommands.Remove(command.Title);
+            _recentCommands.Insert(0, command.Title);
+            if (_recentCommands.Count > 5)
+            {
+                _recentCommands = _recentCommands.Take(5).ToList();
+            }
+            await JSRuntime.InvokeVoidAsync("upuautPreferences.set", "upuaut.command_history", _recentCommands);
+        }
+        catch { }
+
+        command.Action.Invoke();
+    }
+
+    private void NavigateTo(string route)
+    {
+        Close();
+        NavManager.NavigateTo(route);
+    }
+}

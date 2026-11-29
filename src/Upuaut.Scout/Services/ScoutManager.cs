@@ -40,6 +40,11 @@ public class ScoutManager : ICaptureEngine, IDisposable, IAsyncDisposable
     private long _captureFiltered;
     private long _lastReceivedByEngine, _lastMalformedPackets, _lastCaptureReceiveErrors;
 
+    public ProcessBandwidthTracker BandwidthTracker { get; } = new();
+
+    public IReadOnlyList<ProcessBandwidthMetrics> GetTopTalkerMetrics(int limit = 8) => BandwidthTracker.GetTopTalkers(limit);
+    public ProcessBandwidthMetrics GetTotalBandwidth() => BandwidthTracker.GetTotalMetrics();
+
     public bool IsCapturing => _activeEngine?.IsCapturing == true;
     public int BufferCount => _buffer.Count;
     public int BufferCapacity => _buffer.Capacity;
@@ -107,6 +112,7 @@ public class ScoutManager : ICaptureEngine, IDisposable, IAsyncDisposable
     public void ClearBuffer()
     {
         _buffer.Clear();
+        BandwidthTracker.Reset();
         Interlocked.Exchange(ref _totalPackets, 0);
         Interlocked.Exchange(ref _totalBytes, 0);
         Interlocked.Exchange(ref _captureFiltered, 0);
@@ -200,6 +206,7 @@ public class ScoutManager : ICaptureEngine, IDisposable, IAsyncDisposable
         Interlocked.Add(ref _totalBytes, frame.TotalLength);
         _recentPacketTimes.Enqueue(DateTime.UtcNow);
 
+        BandwidthTracker.RecordPacket(frame);
         _buffer.Add(frame);
 
         try

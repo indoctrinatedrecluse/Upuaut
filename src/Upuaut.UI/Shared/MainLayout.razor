@@ -37,6 +37,12 @@
             </div>
 
             <div class="header-actions">
+                <button class="command-palette-trigger-btn" @onclick="() => _commandPalette?.Open()" title="Open Command Palette (Ctrl+K or Ctrl+P)">
+                    <span class="cmd-icon">⌘</span>
+                    <span class="cmd-label">SEARCH</span>
+                    <kbd class="cmd-kbd">Ctrl+K</kbd>
+                </button>
+
                 <button class="global-ai-button" @onclick="AiSettings.Open" title="Configure the shared AI provider and encrypted API key">
                     <span class="global-ai-glyph">✧</span><span><strong>AI SERVICES</strong><small>CONFIGURE</small></span>
                 </button>
@@ -223,10 +229,13 @@
 }
 
 <DiagnosticsDrawer @bind-IsOpen="_showDiagnostics" />
+<CommandPalette @ref="_commandPalette" />
+<ToastHost />
 
 <FluentProviders />
 
 @code {
+    private CommandPalette? _commandPalette;
     private bool _showDiagnostics;
     private bool _showAccountMenu;
     private bool _motionEnabled;

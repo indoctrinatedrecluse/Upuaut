@@ -52,7 +52,14 @@
             resetScroll: editor => { editor.scrollTop = 0; editor.scrollLeft = 0; const highlight = editor.parentElement.querySelector(".log-editor-highlight"); if (highlight) highlight.style.transform = "translate(0, 0)"; }
         };
         window.addEventListener("keydown", event => {
-            if (!event.ctrlKey || event.altKey || event.metaKey || (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]"))) return;
+            if (!event.ctrlKey || event.altKey || event.metaKey) return;
+            if (event.key === "k" || event.key === "K" || event.key === "p" || event.key === "P") {
+                event.preventDefault();
+                const trigger = document.querySelector(".command-palette-trigger-btn");
+                if (trigger) trigger.click();
+                return;
+            }
+            if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]")) return;
             const routes = { "1": "chronicles", "2": "scout", "3": "weigher", "4": "log-lab", "5": "crash-forensics" };
             if (routes[event.key]) { event.preventDefault(); history.pushState(null, "", "/" + routes[event.key]); dispatchEvent(new PopStateEvent("popstate")); }
         });

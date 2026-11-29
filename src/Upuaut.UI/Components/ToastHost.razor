@@ -1,0 +1,51 @@
+@namespace Upuaut.UI.Components
+@using Upuaut.UI.Services
+@inject ToastService ToastService
+@implements IDisposable
+
+<div class="upuaut-toast-container" aria-live="polite" aria-atomic="true">
+    @foreach (var toast in ToastService.Toasts)
+    {
+        <div class="upuaut-toast upuaut-toast-@toast.Level.ToString().ToLowerInvariant()" @key="toast.Id">
+            <div class="toast-sigil">
+                @switch (toast.Level)
+                {
+                    case ToastLevel.Success:
+                        <span>𓏛</span>
+                        break;
+                    case ToastLevel.Warning:
+                        <span>⚠️</span>
+                        break;
+                    case ToastLevel.Error:
+                        <span>✕</span>
+                        break;
+                    default:
+                        <span>ℹ️</span>
+                        break;
+                }
+            </div>
+            <div class="toast-body">
+                <div class="toast-title">@toast.Title</div>
+                <div class="toast-message">@toast.Message</div>
+            </div>
+            <button class="toast-close" @onclick="() => ToastService.Remove(toast.Id)" title="Dismiss">✕</button>
+        </div>
+    }
+</div>
+
+@code {
+    protected override void OnInitialized()
+    {
+        ToastService.OnChange += HandleToastChange;
+    }
+
+    private void HandleToastChange()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        ToastService.OnChange -= HandleToastChange;
+    }
+}
