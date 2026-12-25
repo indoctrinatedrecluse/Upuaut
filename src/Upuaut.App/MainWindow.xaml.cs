@@ -147,6 +147,7 @@ public partial class MainWindow : Window
             services.AddSingleton<ICaptureEngine, ScoutManager>();
             services.AddSingleton<ScoutManager>(sp => (ScoutManager)sp.GetRequiredService<ICaptureEngine>());
             services.AddSingleton<IWeigherEngine, WeigherEngine>();
+            services.AddSingleton<Upuaut.Weigher.Services.ICaseRepository, Upuaut.Weigher.Services.SqliteCaseRepository>();
             services.AddSingleton<Upuaut.UI.Shared.InvestigationContext>();
             services.AddSingleton<ILogParsingEngine, LogParsingEngine>();
             services.AddSingleton<ILogAnalysisEngine, LogAnalysisEngine>();
@@ -155,9 +156,13 @@ public partial class MainWindow : Window
             services.AddSingleton<ILogParserProfileService, LogParserProfileService>();
             services.AddSingleton<ILogTimelineAnalysisEngine, LogTimelineAnalysisEngine>();
             services.AddSingleton<ILogSearchPresetService, LogSearchPresetService>();
-            services.AddSingleton<LocalLlmAssistantService>();
-            services.AddSingleton<ILlmAssistantService>(sp => sp.GetRequiredService<LocalLlmAssistantService>());
-            services.AddSingleton<IAiConfigurationService>(sp => sp.GetRequiredService<LocalLlmAssistantService>());
+            services.AddSingleton<AiProfileVaultService>();
+            services.AddSingleton<IAiProfileVaultService>(sp => sp.GetRequiredService<AiProfileVaultService>());
+            services.AddSingleton<IAiConfigurationService>(sp => sp.GetRequiredService<AiProfileVaultService>());
+            services.AddSingleton<IAiChatClientFactory, AiChatClientFactory>();
+            services.AddSingleton<IAiProviderDiscoveryService, AiProviderDiscoveryService>();
+            services.AddSingleton<ILlmAssistantService, SdkLlmAssistantService>();
+            services.AddSingleton<IUnifiedInvestigatorService, UnifiedInvestigatorService>();
             services.AddSingleton<AiSettingsDialogCoordinator>();
             services.AddSingleton<ICrashArtifactAnalyzer, CrashArtifactAnalyzer>();
             services.AddSingleton<CrashForensicsHandoff>();

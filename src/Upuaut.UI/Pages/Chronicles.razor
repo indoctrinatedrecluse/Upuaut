@@ -307,6 +307,18 @@
                 <EventClusterView Clusters="@_clusters"
                                   SelectedCluster="@_selectedCluster"
                                   OnClusterSelected="OnClusterSelected" />
+
+                <!-- AI review for the selected failure cluster -->
+                <AiReviewPanel Title="AI CLUSTER REVIEW"
+                               Domain="AiAnalysisDomain.Chronicles"
+                               RequestLabel="ANALYZE FAILURE CLUSTER"
+                               BusyLabel="ANALYZING CLUSTER..."
+                               ResultFooter="AI RESPONSE · MARKDOWN · GROUPED REPEATS DO NOT PROVE SHARED CAUSE"
+                               ScopeNote="Only this cluster's signature, counts, time span, and exemplar event are submitted."
+                               EmptyHint="Select a failure cluster above to enable AI review of its repeating pattern."
+                               SelectionKey="@_selectedCluster?.Fingerprint"
+                               RequestFactory="BuildAiClusterRequest"
+                               CssClass="chronicles-ai-review" />
             }
             else
             {
@@ -357,6 +369,7 @@
         <div class="oracle-pane">
             <!-- Shared guarded AI review: always visible, enabled once an event is selected -->
             <AiReviewPanel Title="AI EVENT REVIEW"
+                           Domain="AiAnalysisDomain.Chronicles"
                            BusyLabel="ANALYZING SELECTED EVENT..."
                            ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST WINDOWS EVIDENCE"
                            ScopeNote="Only this selected event is submitted: channel, provider, event ID, decoded code, EventData fields, matched rule evidence, and the event message. Other rows and live-stream buffers stay local."
@@ -1052,6 +1065,28 @@
             log.EventData,
             evidence,
             log.Explanation?.Headline);
+    }
+
+    private AiInvestigationRequest? BuildAiClusterRequest()
+    {
+        if (_selectedCluster is not { } cluster) return null;
+
+        var samples = FilteredLogs
+            .Where(l => l.ProviderName == cluster.ProviderName && l.EventId == cluster.EventId && l.RecordId != cluster.Exemplar.RecordId)
+            .Take(5)
+            .Select(l => l.Explanation?.Summary ?? l.Message)
+            .ToArray();
+
+        return AiPromptEngine.BuildEventClusterRequest(
+            cluster.ProviderName,
+            cluster.EventId,
+            cluster.Level.ToString(),
+            cluster.Count,
+            cluster.FirstSeen,
+            cluster.LastSeen,
+            cluster.Fingerprint,
+            cluster.Exemplar.Explanation?.Summary ?? cluster.Exemplar.Message,
+            samples);
     }
 
     private void OnClusterSelected(EventCluster cluster)

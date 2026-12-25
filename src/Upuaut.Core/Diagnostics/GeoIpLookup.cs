@@ -1,15 +1,35 @@
 using System.Net;
 using System.Net.Sockets;
+using MaxMind.Db;
 using Upuaut.Core.Models;
 
 namespace Upuaut.Core.Diagnostics;
 
+/// <summary>Status of optional offline MaxMind / DB-IP MMDB databases loaded by Upuaut.</summary>
+public sealed record GeoIpDatabaseStatus(
+    string? CityDatabasePath,
+    string? AsnDatabasePath,
+    string DefaultDirectory)
+{
+    public bool HasAnyDatabase => CityDatabasePath is not null || AsnDatabasePath is not null;
+}
+
 /// <summary>
-/// Fast, embedded offline IP attribution and Autonomous System classifier.
-/// Identifies private LAN, loopback, CGNAT, major cloud/CDN/DNS providers, and country locations.
+/// Fast, embedded offline IP attribution and Autonomous System classifier with optional
+/// MaxMind GeoLite2 / DB-IP Lite <c>.mmdb</c> database support for full global IPv4/IPv6 coverage.
 /// </summary>
 public static class GeoIpLookup
 {
+    public static readonly string DefaultDatabaseDirectory =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Upuaut", "GeoIp");
+
+    private static readonly object ReaderLock = new();
+    private static Reader? _cityReader;
+    private static string? _cityPath;
+    private static Reader? _asnReader;
+    private static string? _asnPath;
+    private static bool _autoScanned;
+
     private record RangeEntry(uint Network, uint Mask, string Category, string? CountryCode, string? CountryName, string? Asn, string? Org);
 
     private static readonly List<RangeEntry> Ipv4Ranges = new()
@@ -84,6 +104,94 @@ public static class GeoIpLookup
         ParseEntry("185.220.100.0", 22, "Tor Exit Node", "DE", "Germany", "AS208323", "Zwiebelfreunde (Tor Exit)")
     };
 
+    /// <summary>Loads a MaxMind GeoLite2 / DB-IP Lite City or Country <c>.mmdb</c> database.</summary>
+    public static void LoadCityDatabase(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new FileNotFoundException("The selected GeoIP City/Country database file was not found.", path);
+
+        var next = new Reader(path);
+        lock (ReaderLock)
+        {
+            _cityReader?.Dispose();
+            _cityReader = next;
+            _cityPath = Path.GetFullPath(path);
+            _autoScanned = true;
+        }
+    }
+
+    /// <summary>Loads a MaxMind GeoLite2 / DB-IP Lite ASN <c>.mmdb</c> database.</summary>
+    public static void LoadAsnDatabase(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new FileNotFoundException("The selected GeoIP ASN database file was not found.", path);
+
+        var next = new Reader(path);
+        lock (ReaderLock)
+        {
+            _asnReader?.Dispose();
+            _asnReader = next;
+            _asnPath = Path.GetFullPath(path);
+            _autoScanned = true;
+        }
+    }
+
+    /// <summary>Unloads any currently active <c>.mmdb</c> readers and reverts to the embedded CIDR table.</summary>
+    public static void UnloadDatabases()
+    {
+        lock (ReaderLock)
+        {
+            _cityReader?.Dispose();
+            _cityReader = null;
+            _cityPath = null;
+            _asnReader?.Dispose();
+            _asnReader = null;
+            _asnPath = null;
+            _autoScanned = true;
+        }
+    }
+
+    /// <summary>Returns the currently loaded offline MMDB database paths and default auto-load folder.</summary>
+    public static GeoIpDatabaseStatus GetDatabaseStatus()
+    {
+        EnsureAutoDiscovered();
+        lock (ReaderLock)
+        {
+            return new GeoIpDatabaseStatus(_cityPath, _asnPath, DefaultDatabaseDirectory);
+        }
+    }
+
+    /// <summary>Scans a directory for <c>*.mmdb</c> City/Country and ASN files and loads any valid databases found.</summary>
+    public static int LoadFromDirectory(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return 0;
+
+        var loaded = 0;
+        foreach (var file in Directory.EnumerateFiles(directory, "*.mmdb", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(file);
+            try
+            {
+                if (name.Contains("asn", StringComparison.OrdinalIgnoreCase))
+                {
+                    LoadAsnDatabase(file);
+                    loaded++;
+                }
+                else if (name.Contains("city", StringComparison.OrdinalIgnoreCase) || name.Contains("country", StringComparison.OrdinalIgnoreCase))
+                {
+                    LoadCityDatabase(file);
+                    loaded++;
+                }
+            }
+            catch
+            {
+                // Ignore corrupt or unsupported MMDB files during auto-discovery.
+            }
+        }
+        return loaded;
+    }
+
     public static IpAttribution Resolve(string ipAddress)
     {
         if (string.IsNullOrWhiteSpace(ipAddress))
@@ -92,6 +200,110 @@ public static class GeoIpLookup
         if (!IPAddress.TryParse(ipAddress, out var ip))
             return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Invalid IP" };
 
+        var embedded = ResolveEmbedded(ipAddress, ip);
+        if (embedded.IsPrivateOrLocal || embedded.Category is "Multicast" or "Limited Broadcast" or "Documentation")
+            return embedded;
+
+        EnsureAutoDiscovered();
+        return EnrichWithMmdb(ip, embedded);
+    }
+
+    private static IpAttribution EnrichWithMmdb(IPAddress ip, IpAttribution fallback)
+    {
+        Reader? city;
+        Reader? asn;
+        lock (ReaderLock)
+        {
+            city = _cityReader;
+            asn = _asnReader;
+        }
+
+        if (city is null && asn is null)
+            return fallback;
+
+        var countryCode = fallback.CountryCode;
+        var countryName = fallback.CountryName;
+        var asnValue = fallback.Asn;
+        var org = fallback.Organization;
+        var category = fallback.Category;
+
+        if (city is not null)
+        {
+            try
+            {
+                var record = city.Find<Dictionary<string, object>>(ip);
+                if (record is not null)
+                {
+                    if (TryReadNestedString(record, "country", "iso_code") is { } cc)
+                        countryCode = cc;
+                    if (TryReadLocalizedName(record, "country") is { } cn)
+                        countryName = cn;
+                    if (TryReadLocalizedName(record, "city") is { } cityName && !string.IsNullOrWhiteSpace(countryName))
+                        countryName = $"{cityName}, {countryName}";
+                    if (category == "Public Internet" && countryCode is not null)
+                        category = "GeoIP (MMDB)";
+                }
+            }
+            catch { }
+        }
+
+        if (asn is not null)
+        {
+            try
+            {
+                var record = asn.Find<Dictionary<string, object>>(ip);
+                if (record is not null)
+                {
+                    if (record.TryGetValue("autonomous_system_number", out var numObj) && numObj is not null)
+                        asnValue = $"AS{numObj}";
+                    if (record.TryGetValue("autonomous_system_organization", out var orgObj) && orgObj is string orgStr && !string.IsNullOrWhiteSpace(orgStr))
+                        org = orgStr;
+                    if (category is "Public Internet" or "GeoIP (MMDB)" && org is not null)
+                        category = "ASN (MMDB)";
+                }
+            }
+            catch { }
+        }
+
+        return new IpAttribution
+        {
+            IpAddress = fallback.IpAddress,
+            IsPrivateOrLocal = false,
+            Category = category,
+            CountryCode = countryCode,
+            CountryName = countryName,
+            Asn = asnValue,
+            Organization = org,
+            FlagEmoji = countryCode is not null ? GetFlagEmoji(countryCode) : fallback.FlagEmoji
+        };
+    }
+
+    private static string? TryReadNestedString(IDictionary<string, object> root, string key1, string key2)
+    {
+        if (!root.TryGetValue(key1, out var obj) || obj is not IDictionary<string, object> nested) return null;
+        return nested.TryGetValue(key2, out var value) ? value as string : null;
+    }
+
+    private static string? TryReadLocalizedName(IDictionary<string, object> root, string section)
+    {
+        if (!root.TryGetValue(section, out var obj) || obj is not IDictionary<string, object> nested) return null;
+        if (!nested.TryGetValue("names", out var namesObj) || namesObj is not IDictionary<string, object> names) return null;
+        if (names.TryGetValue("en", out var en) && en is string enStr) return enStr;
+        return names.Values.OfType<string>().FirstOrDefault();
+    }
+
+    private static void EnsureAutoDiscovered()
+    {
+        lock (ReaderLock)
+        {
+            if (_autoScanned) return;
+            _autoScanned = true;
+        }
+        LoadFromDirectory(DefaultDatabaseDirectory);
+    }
+
+    private static IpAttribution ResolveEmbedded(string ipAddress, IPAddress ip)
+    {
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
             uint ipInt = ToUInt32(ip);
@@ -125,62 +337,25 @@ public static class GeoIpLookup
                 Organization = "Public IPv4 Endpoint"
             };
         }
-        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
             if (IPAddress.IsLoopback(ip) || ip.ToString() == "::1")
-            {
-                return new IpAttribution
-                {
-                    IpAddress = ipAddress,
-                    IsPrivateOrLocal = true,
-                    Category = "Loopback",
-                    Organization = "Localhost IPv6"
-                };
-            }
-
+                return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = true, Category = "Loopback", Organization = "Localhost IPv6" };
             if (ip.IsIPv6LinkLocal)
-            {
-                return new IpAttribution
-                {
-                    IpAddress = ipAddress,
-                    IsPrivateOrLocal = true,
-                    Category = "Link-Local",
-                    Organization = "IPv6 Link-Local Address"
-                };
-            }
-
+                return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = true, Category = "Link-Local", Organization = "IPv6 Link-Local Address" };
             if (ip.IsIPv6Multicast)
-            {
-                return new IpAttribution
-                {
-                    IpAddress = ipAddress,
-                    IsPrivateOrLocal = true,
-                    Category = "Multicast",
-                    Organization = "IPv6 Multicast"
-                };
-            }
+                return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = true, Category = "Multicast", Organization = "IPv6 Multicast" };
 
             var str = ip.ToString().ToLowerInvariant();
             if (str.StartsWith("2001:4860:") || str.StartsWith("2607:f8b0:"))
-            {
                 return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Public Cloud", CountryCode = "US", CountryName = "United States", Asn = "AS15169", Organization = "Google LLC", FlagEmoji = "🇺🇸" };
-            }
             if (str.StartsWith("2606:4700:"))
-            {
                 return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Cloud / CDN", CountryCode = "US", CountryName = "United States", Asn = "AS13335", Organization = "Cloudflare, Inc.", FlagEmoji = "🇺🇸" };
-            }
             if (str.StartsWith("2603:10") || str.StartsWith("2a01:111:"))
-            {
                 return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Public Cloud", CountryCode = "US", CountryName = "United States", Asn = "AS8075", Organization = "Microsoft Azure", FlagEmoji = "🇺🇸" };
-            }
 
-            return new IpAttribution
-            {
-                IpAddress = ipAddress,
-                IsPrivateOrLocal = false,
-                Category = "Public Internet",
-                CountryName = "Public IPv6 Endpoint"
-            };
+            return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Public Internet", CountryName = "Public IPv6 Endpoint" };
         }
 
         return new IpAttribution { IpAddress = ipAddress, IsPrivateOrLocal = false, Category = "Unknown" };

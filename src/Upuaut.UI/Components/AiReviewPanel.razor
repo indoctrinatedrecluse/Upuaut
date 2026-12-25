@@ -1,39 +1,89 @@
 @using Upuaut.Core.AI
 @using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
 @implements IDisposable
 @inject ILlmAssistantService LlmAssistant
 @inject IAiConfigurationService AiConfigurationService
+@inject IServiceProvider Services
 @inject AiSettingsDialogCoordinator AiSettings
 @inject ILogger<AiReviewPanel> Logger
 
 @*
     Single AI review surface shared by every workspace (Chronicles, Scout, Weigher,
-    Crash Forensics, Log Lab). Credentials, provider selection, prompt assembly, and the
-    prompt budget all come from the shared AI services, so this component only decides
-    which one selected unit is submitted after the operator presses the button.
+    Crash Forensics, Log Lab). Supports live token streaming, operator cancellation,
+    local outbound payload inspection with secret/PII redaction, per-workspace profile
+    routing, automatic transient fallback notices, and Markdown clipboard copy.
 *@
 <section class="llm-review-card @CssClass" aria-label="@Title">
     <div class="llm-review-heading">
         <span>@Title</span>
-        <small>@(_configuration.HasApiKey ? $"{_configuration.Provider.ToString().ToUpperInvariant()} · ON REQUEST" : "DISABLED · CONFIGURE AI SERVICES")</small>
+        <small>@FormatStatusBadge()</small>
     </div>
-    <button class="pill-btn llm-review-button" @onclick="RequestReviewAsync" disabled="@(!CanRequest)">
-        @(_busy ? BusyLabel : RequestLabel)
-    </button>
+
+    <div class="llm-review-actions">
+        <button class="pill-btn llm-review-button" @onclick="RequestReviewAsync" disabled="@(!CanRequest)">
+            @(_busy ? BusyLabel : RequestLabel)
+        </button>
+        @if (_busy)
+        {
+            <button type="button" class="pill-btn llm-cancel-button" @onclick="CancelReview">CANCEL</button>
+        }
+        @if (HasSelection && RequestFactory is not null)
+        {
+            <button type="button" class="pill-btn llm-inspect-button" @onclick="TogglePreview" disabled="@_busy">
+                @(_showPreview ? "HIDE PAYLOAD" : "INSPECT & REDACT")
+            </button>
+        }
+    </div>
+
     @if (!string.IsNullOrWhiteSpace(ScopeNote))
     {
         <p>@ScopeNote</p>
     }
-    @if (!_configuration.HasApiKey)
+
+    @if (_configuration.IsReady && IsRemoteCrashDumpWarning())
+    {
+        <div class="llm-privacy-warning" role="note">
+            <strong>CLOUD PRIVACY NOTICE:</strong> Crash Forensics is currently routed to a remote provider (<code>@_configuration.Model</code>).
+            You can route Crash Forensics to a keyless local Ollama profile in <b>AI SERVICES → ROUTING &amp; PRIVACY</b>, or inspect and redact the outbound payload below before sending.
+        </div>
+    }
+
+    @if (_showPreview && HasSelection && RequestFactory is not null)
+    {
+        <div class="llm-payload-preview" role="region" aria-label="Outbound payload preview and redaction controls">
+            <div class="llm-preview-header">
+                <strong>OUTBOUND PAYLOAD PREVIEW (LOCAL ONLY — NOT SENT)</strong>
+                <span class="llm-redaction-badge @(_previewRedaction.TotalReplacements > 0 ? "has-redactions" : "")">
+                    @_previewRedaction.Summarize()
+                </span>
+            </div>
+            <div class="llm-redaction-toggles">
+                <label><input type="checkbox" checked="@_redaction.RedactSecrets" @onchange="e => UpdateRedaction(o => o with { RedactSecrets = IsChecked(e) })" /> Secrets / Tokens</label>
+                <label><input type="checkbox" checked="@_redaction.RedactEmails" @onchange="e => UpdateRedaction(o => o with { RedactEmails = IsChecked(e) })" /> Emails</label>
+                <label><input type="checkbox" checked="@_redaction.RedactUserPaths" @onchange="e => UpdateRedaction(o => o with { RedactUserPaths = IsChecked(e) })" /> User Paths</label>
+                <label><input type="checkbox" checked="@_redaction.RedactPrivateIps" @onchange="e => UpdateRedaction(o => o with { RedactPrivateIps = IsChecked(e) })" /> Private IPs</label>
+            </div>
+            @if (_previewBudget is not null)
+            {
+                <div class="llm-preview-budget">
+                    @_previewBudget.Describe().ToUpperInvariant() · REDACTED OUTPUT: @_previewRedaction.Text.Length.ToString("N0") CHARS
+                </div>
+            }
+            <pre class="llm-preview-code">@_previewRedaction.Text</pre>
+        </div>
+    }
+
+    @if (!_configuration.IsReady)
     {
         <div class="llm-review-guide" role="note">
             <strong>HOW TO ENABLE AI REVIEWS HERE</strong>
             <ol>
                 <li>Press <b>AI SERVICES</b> in the top bar, choose Help → Configure AI Settings, or use the button below.</li>
-                <li>Pick DeepSeek, Google Gemini, or an OpenAI-compatible endpoint.</li>
-                <li>Enter the model ID, endpoint URL, and API key, then press <b>SAVE SETTINGS</b>.</li>
+                <li>Add a profile for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, or keyless local Ollama.</li>
+                <li>Enter the endpoint, model ID (or click <b>FETCH MODELS</b>), and API key if required, then press <b>SAVE PROFILE</b>.</li>
             </ol>
-            <span>The key is encrypted with Windows DPAPI for this account and is never shown again. Nothing leaves this machine until you press @RequestLabel.</span>
+            <span>Keys are encrypted with Windows DPAPI for this account and are never shown again. Nothing leaves this machine until you press @RequestLabel.</span>
         </div>
         <button class="pill-btn" style="margin-top: .45rem;" @onclick="AiSettings.Open">CONFIGURE AI SERVICES</button>
     }
@@ -41,21 +91,39 @@
     {
         <p class="llm-review-hint">@EmptyHint</p>
     }
+
     @if (_busy)
     {
-        <div class="llm-review-progress" role="status">CONTACTING CONFIGURED PROVIDER · WAITING FOR ANALYSIS</div>
+        <div class="llm-review-progress" role="status">
+            @(string.IsNullOrEmpty(_result)
+                ? $"CONTACTING {AiProviderCatalog.Get(_configuration.Provider).ShortBadge} · WAITING FOR FIRST TOKEN"
+                : $"STREAMING FROM {AiProviderCatalog.Get(_configuration.Provider).ShortBadge} · {_result.Length:N0} CHARS")
+        </div>
     }
+
+    @if (IsCurrentResult && !string.IsNullOrWhiteSpace(_notice))
+    {
+        <div class="llm-review-notice" role="status">@_notice</div>
+    }
+
     @if (!_busy && IsCurrentResult && _budget is { } budget)
     {
-        <p class="llm-review-budget" title="@budget.Explain()">PROMPT @budget.Describe().ToUpperInvariant()</p>
+        <p class="llm-review-budget" title="@budget.Explain()">
+            PROMPT @budget.Describe().ToUpperInvariant()@FormatUsageTelemetry()
+        </p>
     }
-    @if (!_busy && IsCurrentResult && !string.IsNullOrWhiteSpace(_result))
+
+    @if (IsCurrentResult && !string.IsNullOrWhiteSpace(_result))
     {
         <article class="llm-review-result">
-            <div>@ResultFooter</div>
+            <div class="llm-result-bar">
+                <span>@ResultFooter@(_wasCancelled ? " · CANCELLED PARTIAL OUTPUT" : "")</span>
+                <button type="button" class="llm-copy-btn" @onclick="CopyMarkdownAsync">COPY MARKDOWN</button>
+            </div>
             <section class="ai-markdown-content">@((MarkupString)SafeMarkdownRenderer.Render(_result))</section>
         </article>
     }
+
     @if (!_busy && IsCurrentResult && !string.IsNullOrWhiteSpace(_error))
     {
         <div class="llm-review-error" role="alert">@_error</div>
@@ -68,7 +136,7 @@
 
     [Parameter] public string RequestLabel { get; set; } = "REQUEST AI REVIEW";
 
-    [Parameter] public string BusyLabel { get; set; } = "ANALYZING SELECTED UNIT...";
+    [Parameter] public string BusyLabel { get; set; } = "STREAMING ANALYSIS...";
 
     /// <summary>Explains exactly which one unit is submitted and which data stays local.</summary>
     [Parameter] public string ScopeNote { get; set; } = string.Empty;
@@ -80,6 +148,9 @@
 
     [Parameter] public string CssClass { get; set; } = string.Empty;
 
+    /// <summary>Workspace domain used for per-workspace profile routing and privacy notices.</summary>
+    [Parameter] public AiAnalysisDomain? Domain { get; set; }
+
     /// <summary>Opaque identity of the current selection; results disappear once it changes.</summary>
     [Parameter] public string? SelectionKey { get; set; }
 
@@ -89,50 +160,207 @@
     /// </summary>
     [Parameter] public Func<AiInvestigationRequest?>? RequestFactory { get; set; }
 
-    private AiConfiguration _configuration = new(AiProvider.DeepSeek, "https://api.deepseek.com/chat/completions", "deepseek-flash", false);
+    private IAiProfileVaultService? _vault;
+    private AiConfiguration _configuration = new(AiProvider.DeepSeek, "https://api.deepseek.com", "deepseek-chat", false, true);
+    private bool _isRouted;
+    private AiRedactionOptions _redaction = AiRedactionOptions.Default;
+
+    private bool _showPreview;
+    private AiRedactionResult _previewRedaction = new(string.Empty, 0, new Dictionary<string, int>());
+    private AiPromptBudget? _previewBudget;
+    private string? _lastPreviewKey;
+
+    private CancellationTokenSource? _cts;
     private bool _busy;
+    private bool _wasCancelled;
     private string _result = string.Empty;
     private string _error = string.Empty;
+    private string _notice = string.Empty;
     private AiPromptBudget? _budget;
+    private AiInvestigationResult? _responseMeta;
     private string? _requestKey;
 
     private bool HasSelection => !string.IsNullOrWhiteSpace(SelectionKey);
 
-    private bool CanRequest => !_busy && HasSelection && _configuration.HasApiKey && RequestFactory is not null;
+    private bool CanRequest => !_busy && HasSelection && _configuration.IsReady && RequestFactory is not null;
 
     private bool IsCurrentResult => _requestKey is not null && string.Equals(_requestKey, SelectionKey, StringComparison.Ordinal);
 
     protected override void OnInitialized()
     {
-        _configuration = AiConfigurationService.LoadConfiguration();
+        _vault = Services.GetService(typeof(IAiProfileVaultService)) as IAiProfileVaultService;
+        ReloadConfiguration();
         AiSettings.ConfigurationChanged += HandleAiConfigurationChanged;
     }
 
-    public void Dispose() => AiSettings.ConfigurationChanged -= HandleAiConfigurationChanged;
+    protected override void OnParametersSet()
+    {
+        if (_showPreview && !string.Equals(_lastPreviewKey, SelectionKey, StringComparison.Ordinal))
+            RefreshPreview();
+    }
+
+    public void Dispose()
+    {
+        AiSettings.ConfigurationChanged -= HandleAiConfigurationChanged;
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
 
     private void HandleAiConfigurationChanged() => _ = InvokeAsync(() =>
     {
-        _configuration = AiConfigurationService.LoadConfiguration();
+        ReloadConfiguration();
+        if (_showPreview) RefreshPreview();
         StateHasChanged();
     });
+
+    private void ReloadConfiguration()
+    {
+        if (_vault is not null && Domain is { } domain)
+        {
+            var snapshot = _vault.LoadVault();
+            var resolved = snapshot.ResolveForDomain(domain);
+            _isRouted = snapshot.IsRouted(domain);
+            _redaction = snapshot.EffectiveRedaction;
+            _configuration = resolved is not null
+                ? resolved.ToConfiguration()
+                : AiConfigurationService.LoadConfiguration();
+            return;
+        }
+
+        if (_vault is not null)
+            _redaction = _vault.LoadVault().EffectiveRedaction;
+
+        _isRouted = false;
+        _configuration = AiConfigurationService.LoadConfiguration();
+    }
+
+    private bool IsRemoteCrashDumpWarning() =>
+        Domain == AiAnalysisDomain.CrashForensics
+        && !AiProviderCatalog.IsLoopbackEndpoint(_configuration.EndpointUrl)
+        && _configuration.Provider != AiProvider.Ollama;
+
+    private string FormatStatusBadge()
+    {
+        if (!_configuration.IsReady)
+            return "DISABLED · CONFIGURE AI SERVICES";
+
+        var badge = AiProviderCatalog.Get(_configuration.Provider).ShortBadge;
+        var mode = !_configuration.RequiresApiKey && !_configuration.HasApiKey ? "LOCAL · ON REQUEST" : "ON REQUEST";
+        var routeTag = _isRouted ? " · ROUTED" : string.Empty;
+        return $"{badge} · {_configuration.Model} · {mode}{routeTag}";
+    }
+
+    private string FormatUsageTelemetry()
+    {
+        if (_responseMeta is not { } meta) return string.Empty;
+        var parts = new List<string>(4);
+        if (meta.UsedFallback) parts.Add($"FALLBACK: {meta.ProfileName.ToUpperInvariant()}");
+        if (meta.InputTokens is > 0 || meta.OutputTokens is > 0)
+            parts.Add($"{meta.InputTokens ?? 0:N0} IN / {meta.OutputTokens ?? 0:N0} OUT TOKENS");
+        if (meta.DurationMs > 0)
+            parts.Add($"{meta.DurationMs:N0} MS");
+        return parts.Count == 0 ? string.Empty : " · " + string.Join(" · ", parts);
+    }
+
+    private void TogglePreview()
+    {
+        _showPreview = !_showPreview;
+        if (_showPreview) RefreshPreview();
+    }
+
+    private void UpdateRedaction(Func<AiRedactionOptions, AiRedactionOptions> mutator)
+    {
+        _redaction = mutator(_redaction);
+        RefreshPreview();
+    }
+
+    private void RefreshPreview()
+    {
+        _lastPreviewKey = SelectionKey;
+        var raw = RequestFactory?.Invoke();
+        if (raw is null)
+        {
+            _previewRedaction = new AiRedactionResult(string.Empty, 0, new Dictionary<string, int>());
+            _previewBudget = null;
+            return;
+        }
+
+        var enforced = AiPromptEngine.EnforceBudget(raw);
+        _previewBudget = enforced.Budget;
+        _previewRedaction = AiPayloadRedactor.Redact(enforced.UserPrompt, _redaction);
+    }
+
+    private static bool IsChecked(ChangeEventArgs e) => e.Value is bool b && b;
+
+    private void CancelReview() => _cts?.Cancel();
 
     private async Task RequestReviewAsync()
     {
         if (!CanRequest) return;
 
-        var request = RequestFactory?.Invoke();
-        if (request is null) return;
+        var rawRequest = RequestFactory?.Invoke();
+        if (rawRequest is null) return;
+
+        var enforced = AiPromptEngine.EnforceBudget(rawRequest);
+        var request = AiPayloadRedactor.RedactRequest(enforced, _redaction, out var redactionSummary);
+
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
 
         _busy = true;
+        _wasCancelled = false;
         _result = string.Empty;
         _error = string.Empty;
-        _budget = null;
+        _notice = redactionSummary.TotalReplacements > 0
+            ? $"Outbound redaction applied: {redactionSummary.Summarize()}."
+            : string.Empty;
+        _budget = enforced.Budget;
+        _responseMeta = null;
         _requestKey = SelectionKey;
+
+        var lastRender = Environment.TickCount64;
+        var buffer = new System.Text.StringBuilder();
 
         try
         {
-            _result = await LlmAssistant.AnalyzeInvestigationAsync(request);
-            _budget = request.Budget;
+            await foreach (var chunk in LlmAssistant.StreamInvestigationAsync(request, _configuration.ProfileId, token))
+            {
+                if (!string.IsNullOrWhiteSpace(chunk.Notice))
+                {
+                    _notice = string.IsNullOrWhiteSpace(_notice) ? chunk.Notice : $"{_notice} {chunk.Notice}";
+                    StateHasChanged();
+                }
+
+                if (!string.IsNullOrEmpty(chunk.DeltaText))
+                {
+                    buffer.Append(chunk.DeltaText);
+                    var now = Environment.TickCount64;
+                    if (now - lastRender >= 60 || chunk.DeltaText.Contains('\n'))
+                    {
+                        _result = buffer.ToString();
+                        lastRender = now;
+                        StateHasChanged();
+                    }
+                }
+
+                if (chunk.CompletedResult is { } done)
+                {
+                    _result = done.Text;
+                    _responseMeta = done;
+                }
+            }
+
+            if (string.IsNullOrEmpty(_result) && buffer.Length > 0)
+                _result = buffer.ToString();
+        }
+        catch (OperationCanceledException)
+        {
+            _wasCancelled = true;
+            if (buffer.Length > 0) _result = buffer.ToString();
+            _notice = string.IsNullOrWhiteSpace(_notice)
+                ? "AI stream cancelled by operator."
+                : $"{_notice} Stream cancelled by operator.";
         }
         catch (Exception ex)
         {
@@ -149,6 +377,27 @@
         finally
         {
             _busy = false;
+            _cts?.Dispose();
+            _cts = null;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CopyMarkdownAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_result)) return;
+        try
+        {
+            var js = Services.GetService(typeof(IJSRuntime)) as IJSRuntime;
+            if (js is not null)
+                await js.InvokeVoidAsync("navigator.clipboard.writeText", _result);
+
+            var toast = Services.GetService(typeof(Upuaut.UI.Services.ToastService)) as Upuaut.UI.Services.ToastService;
+            toast?.Notify("Copied AI review Markdown to clipboard.", "COPIED", Upuaut.UI.Services.ToastLevel.Success);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug("Clipboard copy failed ({ErrorType})", ex.GetType().Name);
         }
     }
 }

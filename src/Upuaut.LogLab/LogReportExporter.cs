@@ -187,7 +187,7 @@ public sealed class LogReportExporter : ILogReportExporter
                             scope = new
                             {
                                 name = "Upuaut.Seshat.LogLab",
-                                version = "0.8.0"
+                                version = "0.9.0"
                             },
                             logRecords
                         }

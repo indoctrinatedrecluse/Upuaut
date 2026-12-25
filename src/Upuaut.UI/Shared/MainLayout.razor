@@ -1,10 +1,13 @@
 @inherits LayoutComponentBase
 @namespace Upuaut.UI.Shared
+@using Upuaut.Core.AI
 @using Upuaut.Core.Diagnostics
 @using Upuaut.UI.Components
+@implements IDisposable
 @inject NavigationManager NavManager
 @inject IJSRuntime JSRuntime
 @inject AiSettingsDialogCoordinator AiSettings
+@inject IAiConfigurationService AiConfigurationService
 
 <div class="upuaut-shell @(_motionEnabled ? "has-motion-canvas" : "")" @onclick="HandleShellClick">
     <div class="app-background-canvas" aria-hidden="true">
@@ -43,8 +46,8 @@
                     <kbd class="cmd-kbd">Ctrl+K</kbd>
                 </button>
 
-                <button class="global-ai-button" @onclick="AiSettings.Open" title="Configure the shared AI provider and encrypted API key">
-                    <span class="global-ai-glyph">✧</span><span><strong>AI SERVICES</strong><small>CONFIGURE</small></span>
+                <button class="global-ai-button" @onclick="AiSettings.Open" title="Manage BYOK AI profiles, routing, fallback, and redaction">
+                    <span class="global-ai-glyph">✧</span><span><strong>AI SERVICES</strong><small>@_aiStatusLabel</small></span>
                 </button>
 
                 <button class="badge-chip gold-chip diag-btn" @onclick="ToggleDiagnostics" title="Open App Diagnostics &amp; Logs">
@@ -242,6 +245,40 @@
     private bool _showSplash = true;
     private bool _skipSplashNextTime;
     private bool _initialized;
+    private string _aiStatusLabel = "CONFIGURE";
+
+    protected override void OnInitialized()
+    {
+        RefreshAiBadge();
+        AiSettings.ConfigurationChanged += HandleAiConfigurationChanged;
+    }
+
+    public void Dispose() => AiSettings.ConfigurationChanged -= HandleAiConfigurationChanged;
+
+    private void HandleAiConfigurationChanged() => _ = InvokeAsync(() =>
+    {
+        RefreshAiBadge();
+        StateHasChanged();
+    });
+
+    private void RefreshAiBadge()
+    {
+        try
+        {
+            var cfg = AiConfigurationService.LoadConfiguration();
+            if (!cfg.IsReady)
+            {
+                _aiStatusLabel = "CONFIGURE";
+                return;
+            }
+            var badge = AiProviderCatalog.Get(cfg.Provider).ShortBadge;
+            _aiStatusLabel = !cfg.RequiresApiKey && !cfg.HasApiKey ? $"{badge} · LOCAL" : $"{badge} · READY";
+        }
+        catch
+        {
+            _aiStatusLabel = "CONFIGURE";
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

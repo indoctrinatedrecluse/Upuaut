@@ -13,7 +13,21 @@ public sealed record CrashExceptionEvidence(uint Code, ulong Address, uint Threa
     public string CodeText => $"0x{Code:X8}";
 }
 
-public sealed record CrashModuleEvidence(string Name, ulong BaseAddress, uint ImageSize, uint TimeDateStamp);
+public sealed record CrashModuleEvidence(
+    string Name,
+    ulong BaseAddress,
+    uint ImageSize,
+    uint TimeDateStamp,
+    string? FileVersion = null,
+    string? PdbName = null,
+    string? PdbSignature = null,
+    bool IsFaultingModule = false)
+{
+    public string? SymbolServerKey =>
+        !string.IsNullOrWhiteSpace(PdbName) && !string.IsNullOrWhiteSpace(PdbSignature)
+            ? $"{Path.GetFileName(PdbName)}/{PdbSignature}/{Path.GetFileName(PdbName)}"
+            : null;
+}
 
 public sealed record CrashThreadEvidence(uint Id, ulong TebAddress, ulong StackStart, ulong StackSize);
 

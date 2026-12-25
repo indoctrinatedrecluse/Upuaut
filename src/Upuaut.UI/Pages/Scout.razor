@@ -262,6 +262,18 @@
             }
         }
         </tbody></table></div>
+
+        <!-- AI review for the selected network conversation / stream -->
+        <AiReviewPanel Title="AI CONVERSATION REVIEW"
+                       Domain="AiAnalysisDomain.Scout"
+                       RequestLabel="ANALYZE CONVERSATION"
+                       BusyLabel="ANALYZING CONVERSATION..."
+                       ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST CAPTURED FRAMES"
+                       ScopeNote="Only this conversation's metadata, paired DNS transactions, TLS/QUIC signals, and a bounded stream preview are submitted."
+                       EmptyHint="Click any conversation row above to enable AI review of that stream."
+                       SelectionKey="@_selectedConversationKey"
+                       RequestFactory="BuildAiConversationRequest"
+                       CssClass="scout-ai-review" />
     }
     else
     {
@@ -352,6 +364,7 @@
             }
             <!-- Shared guarded AI review: always visible, enabled once a frame is selected -->
             <AiReviewPanel Title="AI FRAME REVIEW"
+                           Domain="AiAnalysisDomain.Scout"
                            BusyLabel="ANALYZING SELECTED FRAME..."
                            ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST CAPTURED BYTES"
                            ScopeNote="Only this frame is submitted: decoded headers, dissector fields, the Seer reading, and a printable payload preview. The capture buffer, sibling frames, and raw secrets are never sent."
@@ -852,6 +865,45 @@
     }
 
     private string? _selectedConversationKey;
+
+    private AiInvestigationRequest? BuildAiConversationRequest()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedConversationKey)) return null;
+        var conv = _conversations.FirstOrDefault(c => c.Key == _selectedConversationKey);
+        if (conv is null) return null;
+
+        var processName = conv.Frames.Select(f => f.ProcessName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+        var dnsSummary = conv.DnsTransactions?
+            .Take(10)
+            .Select(tx => $"0x{tx.TransactionId:X4} {tx.QueryName} ({(tx.Rtt.HasValue ? $"{tx.Rtt.Value.TotalMilliseconds:F1}ms" : "no reply")}) -> {(tx.Answers.Count > 0 ? string.Join(", ", tx.Answers) : tx.ResponseCode ?? "—")}")
+            .ToArray();
+
+        var tlsSummary = conv.Frames
+            .Where(f => f.TlsInfo is not null || f.QuicInfo is not null)
+            .Take(10)
+            .Select(f =>
+            {
+                if (f.TlsInfo is { } t)
+                    return $"TLS {t.TlsVersion ?? "?"} SNI={t.SniHostname ?? "—"} ALPN={t.Alpn ?? "—"} JA4={t.Ja4Hash ?? "—"}";
+                return $"QUIC {f.QuicInfo!.PacketType} DCID={f.QuicInfo.DestinationConnectionId ?? "—"}";
+            })
+            .Distinct()
+            .ToArray();
+
+        var streamPreview = conv.Protocol == NetworkProtocol.TCP ? TcpStreamReassembler.Render(conv) : null;
+
+        return AiPromptEngine.BuildPacketConversationRequest(
+            conv.Protocol.ToString(),
+            conv.EndpointA,
+            conv.EndpointB,
+            conv.PacketCount,
+            conv.Bytes,
+            conv.LastSeen,
+            processName,
+            dnsSummary,
+            tlsSummary,
+            streamPreview);
+    }
 
     private void SelectConversation(PacketConversation conversation)
     {

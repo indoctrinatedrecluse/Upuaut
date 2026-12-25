@@ -218,6 +218,18 @@
         </details>
         <div class="report-privacy-note">Reports include log messages, extracted evidence, source line references, and analysis notes. Review the saved file before sharing it.</div>
 
+        <!-- Full-document AI overview powered by the shared multi-provider vault -->
+        <AiReviewPanel Title="AI DOCUMENT SUMMARY"
+                       Domain="AiAnalysisDomain.LogLab"
+                       RequestLabel="SUMMARIZE ENTIRE DOCUMENT"
+                       BusyLabel="SUMMARIZING LOG DOCUMENT..."
+                       ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST ORIGINAL LOG"
+                       ScopeNote="Submits only severity counts, top rule-matched headlines, sequence findings, and a small sample of notable lines — never the full raw file."
+                       EmptyHint="Open or paste a log document to enable full-document AI summarization."
+                       SelectionKey="@(_document is null ? null : $"{_document.FileName}:{_document.Entries.Count}")"
+                       RequestFactory="BuildAiDocumentSummaryRequest"
+                       CssClass="log-lab-ai-review" />
+
         <div class="log-lab-workspace">
             <section class="log-lab-entry-panel">
                 <div class="log-lab-panel-head"><div><span>PARSED ENTRIES</span><small>@FilteredEntries.Count.ToString("N0") shown of @((_document?.Entries.Count ?? 0).ToString("N0"))</small></div><span class="log-lab-count">@((_document?.Entries.Count ?? 0).ToString("N0"))</span></div>
@@ -255,6 +267,7 @@
                 <div class="log-lab-panel-head"><div><span>FIELD INSPECTOR</span><small>@(_selectedEntry is null ? "No entry selected" : $"Parser basis · line {_selectedEntry.SourceLine}")</small></div><span class="log-lab-orbit">✦</span></div>
                 <!-- Shared guarded AI review: always visible, enabled once an entry is selected -->
                 <AiReviewPanel Title="AI SECOND OPINION"
+                               Domain="AiAnalysisDomain.LogLab"
                                BusyLabel="ANALYZING SELECTED ENTRY..."
                                ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST ORIGINAL LOG"
                                ScopeNote="Only this selected entry and its parsed fields are submitted. The local rule-based findings remain available without an API key."
@@ -442,6 +455,42 @@
     /// Builds the bounded request for the one selected entry. The shared
     /// <c>AiReviewPanel</c> owns transmission, busy state, and result rendering.
     /// </summary>
+    private AiInvestigationRequest? BuildAiDocumentSummaryRequest()
+    {
+        if (_document is null || _analysis is null) return null;
+
+        var criticalCount = _document.Entries.Count(e => e.Severity == LogEntrySeverity.Critical);
+        var topHeadlines = _analysis.Entries.Values
+            .Where(a => a.KnowledgeId is not null && !string.IsNullOrWhiteSpace(a.Headline))
+            .GroupBy(a => a.Headline)
+            .OrderByDescending(g => g.Count())
+            .Take(10)
+            .Select(g => $"{g.Count()}× {g.Key}")
+            .ToArray();
+
+        var sequenceLines = _sequenceFindings
+            .Take(10)
+            .Select(s => $"{s.Headline}: {s.Explanation}")
+            .ToArray();
+
+        var notableLines = _document.Entries
+            .Where(e => e.Severity is LogEntrySeverity.Critical or LogEntrySeverity.Error or LogEntrySeverity.Warning)
+            .Take(10)
+            .Select(e => $"L{e.SourceLine} [{e.Severity}] {e.Message}")
+            .ToArray();
+
+        return AiPromptEngine.BuildLogDocumentSummaryRequest(
+            _document.FileName,
+            _document.Format.ToString(),
+            _document.Entries.Count,
+            _analysis.ErrorCount,
+            _analysis.WarningCount,
+            criticalCount,
+            topHeadlines,
+            sequenceLines,
+            notableLines);
+    }
+
     private AiInvestigationRequest? BuildAiLogEntryRequest()
     {
         if (_selectedEntry is not { } selected) return null;

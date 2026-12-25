@@ -1,0 +1,329 @@
+@using Upuaut.Core.AI
+@using Upuaut.Core.Models
+@using Microsoft.Extensions.Logging
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject IUnifiedInvestigatorService Investigator
+@inject IAiProfileVaultService Vault
+@inject AiSettingsDialogCoordinator AiSettings
+@inject IServiceProvider Services
+@inject ILogger<UnifiedIncidentWorkbench> Logger
+
+<section class="unified-workbench" aria-label="Unified Cross-Suite AI Investigator">
+    <header class="uw-header">
+        <div>
+            <span class="uw-eyebrow">MA’AT // UNIFIED TOOL-CALLING RCA</span>
+            <h2>Analyze Full Incident Window</h2>
+            <p>
+                Lets the routed AI profile autonomously query read-only evidence tools across Chronicles events, Scout frames (DNS/TLS/QUIC), Windows status codes, and offline GeoIP — producing a cited, structured RCA report with a full audit trail.
+            </p>
+        </div>
+        <div class="uw-header-meta">
+            <span class="uw-profile-pill @(_activeProfile?.IsReady == true ? "is-ready" : "is-missing")">
+                @FormatProfileBadge()
+            </span>
+            <span class="uw-scope-pill">@Items.Count.ToString("N0") EVENTS · @Packets.Count.ToString("N0") FRAMES</span>
+        </div>
+    </header>
+
+    <div class="uw-actions">
+        @if (_activeProfile?.IsReady == true)
+        {
+            <button type="button" class="pill-btn uw-run-btn" @onclick="RunInvestigationAsync" disabled="@(!CanRun)">
+                @(_busy ? "INVESTIGATING EVIDENCE…" : "⚖ ANALYZE FULL INCIDENT WINDOW")
+            </button>
+            @if (_busy)
+            {
+                <button type="button" class="pill-btn llm-cancel-button" @onclick="CancelInvestigation">CANCEL</button>
+            }
+        }
+        else
+        {
+            <button type="button" class="pill-btn" @onclick="AiSettings.Open">CONFIGURE AI PROFILE</button>
+        }
+
+        @if (_result is not null && !_busy)
+        {
+            <button type="button" class="pill-btn llm-copy-btn" @onclick="CopyReportMarkdownAsync">COPY RCA MARKDOWN</button>
+            @if (OnSaveSummaryToNote.HasDelegate)
+            {
+                <button type="button" class="pill-btn" @onclick="SaveSummaryToNoteAsync">APPEND SUMMARY TO NOTE</button>
+            }
+        }
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_notice))
+    {
+        <div class="llm-review-notice" role="status">@_notice</div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="llm-review-error" role="alert">@_error</div>
+    }
+
+    @if (_auditTrail.Count > 0)
+    {
+        <details class="uw-audit" open="@(_busy || _result is not null)">
+            <summary>LOCAL READ-ONLY TOOL AUDIT TRAIL (@_auditTrail.Count call@(_auditTrail.Count == 1 ? "" : "s"))</summary>
+            <ol class="uw-audit-list">
+                @foreach (var call in _auditTrail)
+                {
+                    <li>
+                        <span class="uw-audit-seq">#@call.Sequence</span>
+                        <code>@($"{call.ToolName}({call.ArgumentsSummary})")</code>
+                        <span class="uw-audit-arrow">→</span>
+                        <span class="uw-audit-result">@call.ResultSummary</span>
+                        <small>@call.DurationMs ms</small>
+                    </li>
+                }
+            </ol>
+        </details>
+    }
+
+    @if (_result is { } completed)
+    {
+        var report = completed.Report;
+        <div class="uw-report">
+            <div class="uw-report-head">
+                <span class="uw-severity-badge is-@report.SeverityAssessment.ToLowerInvariant()">
+                    @report.SeverityAssessment.ToUpperInvariant()
+                </span>
+                <span class="uw-report-telemetry">
+                    @completed.ProfileName · @AiProviderCatalog.Get(completed.Provider).ShortBadge · @completed.ModelId · @completed.DurationMs.ToString("N0") ms
+                    @if (completed.InputTokens is > 0 || completed.OutputTokens is > 0)
+                    {
+                        @: · @(completed.InputTokens ?? 0) in / @(completed.OutputTokens ?? 0) out tokens
+                    }
+                    @if (completed.UsedFallback)
+                    {
+                        @: · FALLBACK USED
+                    }
+                </span>
+            </div>
+
+            <p class="uw-summary">@((MarkupString)SafeMarkdownRenderer.RenderInline(report.ExecutiveSummary))</p>
+
+            @if (!string.IsNullOrWhiteSpace(report.RawMarkdownFallback))
+            {
+                <section class="ai-markdown-content uw-fallback-md">@((MarkupString)SafeMarkdownRenderer.Render(report.RawMarkdownFallback))</section>
+            }
+
+            @if (report.EffectiveHypotheses.Count > 0)
+            {
+                <div class="uw-block">
+                    <h3>HYPOTHESES</h3>
+                    <div class="uw-hypothesis-grid">
+                        @foreach (var h in report.EffectiveHypotheses)
+                        {
+                            <article class="uw-hypothesis-card">
+                                <header>
+                                    <strong>@h.Title</strong>
+                                    <span class="uw-conf-chip is-@h.Confidence.ToLowerInvariant()">@h.Confidence.ToUpperInvariant()</span>
+                                </header>
+                                <p>@((MarkupString)SafeMarkdownRenderer.RenderInline(h.Reasoning))</p>
+                                @if (h.EvidenceIds.Count > 0)
+                                {
+                                    <div class="uw-citation-row">
+                                        @foreach (var citeId in h.EvidenceIds)
+                                        {
+                                            <button type="button" class="uw-cite-chip" @onclick="() => JumpToCitationAsync(citeId)">@citeId</button>
+                                        }
+                                    </div>
+                                }
+                            </article>
+                        }
+                    </div>
+                </div>
+            }
+
+            @if (report.EffectiveCitations.Count > 0)
+            {
+                <div class="uw-block">
+                    <h3>CITED EVIDENCE</h3>
+                    <ul class="uw-cite-list">
+                        @foreach (var cite in report.EffectiveCitations)
+                        {
+                            <li>
+                                <button type="button" class="uw-cite-chip" @onclick="() => JumpToCitationAsync(cite.Id)">@cite.Id</button>
+                                <span class="uw-cite-src">@cite.Source</span>
+                                <span>@((MarkupString)SafeMarkdownRenderer.RenderInline(cite.Summary))</span>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            @if (report.EffectiveActions.Count > 0)
+            {
+                <div class="uw-block">
+                    <h3>RECOMMENDED SAFE ACTIONS</h3>
+                    <ul class="uw-action-list">
+                        @foreach (var action in report.EffectiveActions)
+                        {
+                            <li>
+                                <span class="uw-safety-chip">@action.SafetyLevel.ToUpperInvariant()</span>
+                                <div>
+                                    <strong>@((MarkupString)SafeMarkdownRenderer.RenderInline(action.Action))</strong>
+                                    <small>@((MarkupString)SafeMarkdownRenderer.RenderInline(action.Rationale))</small>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            @if (report.EffectiveGaps.Count > 0)
+            {
+                <div class="uw-block">
+                    <h3>UNCERTAINTIES &amp; EVIDENCE GAPS</h3>
+                    <ul class="uw-gap-list">
+                        @foreach (var gap in report.EffectiveGaps)
+                        {
+                            <li>@((MarkupString)SafeMarkdownRenderer.RenderInline(gap))</li>
+                        }
+                    </ul>
+                </div>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public string CaseTitle { get; set; } = "Untitled investigation";
+    [Parameter] public string TimeWindowDescription { get; set; } = "Active window";
+    [Parameter] public IReadOnlyList<TriageItem> Items { get; set; } = [];
+    [Parameter] public IReadOnlyList<PacketFrame> Packets { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<string, string>? Notes { get; set; }
+    [Parameter] public EventCallback<string> OnCitationSelected { get; set; }
+    [Parameter] public EventCallback<string> OnSaveSummaryToNote { get; set; }
+
+    private AiProfile? _activeProfile;
+    private AiRedactionOptions _redaction = AiRedactionOptions.Default;
+    private bool _busy;
+    private string _notice = string.Empty;
+    private string _error = string.Empty;
+    private readonly List<AiToolInvocationRecord> _auditTrail = [];
+    private UnifiedInvestigationResult? _result;
+    private CancellationTokenSource? _cts;
+
+    private bool CanRun => !_busy && _activeProfile?.IsReady == true && (Items.Count > 0 || Packets.Count > 0);
+
+    protected override void OnInitialized()
+    {
+        ReloadVault();
+        AiSettings.ConfigurationChanged += HandleConfigChanged;
+    }
+
+    public void Dispose()
+    {
+        AiSettings.ConfigurationChanged -= HandleConfigChanged;
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+
+    private void HandleConfigChanged() => _ = InvokeAsync(() =>
+    {
+        ReloadVault();
+        StateHasChanged();
+    });
+
+    private void ReloadVault()
+    {
+        var snapshot = Vault.LoadVault();
+        _activeProfile = snapshot.ResolveForDomain(AiAnalysisDomain.Weigher);
+        _redaction = snapshot.EffectiveRedaction;
+    }
+
+    private string FormatProfileBadge()
+    {
+        if (_activeProfile is null) return "NO PROFILE CONFIGURED";
+        var badge = AiProviderCatalog.Get(_activeProfile.Provider).ShortBadge;
+        return _activeProfile.IsReady
+            ? $"{badge} · {_activeProfile.Model}"
+            : $"{badge} · KEY REQUIRED";
+    }
+
+    private void CancelInvestigation() => _cts?.Cancel();
+
+    private async Task RunInvestigationAsync()
+    {
+        if (!CanRun) return;
+
+        _busy = true;
+        _error = string.Empty;
+        _notice = string.Empty;
+        _result = null;
+        _auditTrail.Clear();
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+
+        try
+        {
+            var scope = new InvestigationEvidenceScope(
+                CaseTitle: CaseTitle,
+                TimeWindowDescription: TimeWindowDescription,
+                TriageItems: Items.ToArray(),
+                Packets: Packets.ToArray(),
+                AnalystNotes: Notes is null ? null : new Dictionary<string, string>(Notes),
+                RedactionOptions: _redaction);
+
+            _result = await Investigator.InvestigateAsync(
+                scope,
+                onToolInvoked: record => _ = InvokeAsync(() =>
+                {
+                    _auditTrail.Add(record);
+                    StateHasChanged();
+                }),
+                onNotice: msg => _ = InvokeAsync(() =>
+                {
+                    _notice = msg;
+                    StateHasChanged();
+                }),
+                cancellationToken: _cts.Token);
+
+            if (!string.IsNullOrWhiteSpace(_result.Notice))
+                _notice = _result.Notice;
+        }
+        catch (OperationCanceledException)
+        {
+            _notice = "Unified investigation cancelled by operator.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Unified investigation failed ({ErrorType})", ex.GetType().Name);
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _cts?.Dispose();
+            _cts = null;
+            StateHasChanged();
+        }
+    }
+
+    private Task JumpToCitationAsync(string citationId) =>
+        OnCitationSelected.HasDelegate ? OnCitationSelected.InvokeAsync(citationId) : Task.CompletedTask;
+
+    private async Task CopyReportMarkdownAsync()
+    {
+        if (_result is null) return;
+        var md = UnifiedInvestigatorService.ExportReportMarkdown(_result, CaseTitle);
+        try
+        {
+            if (Services.GetService(typeof(IJSRuntime)) is IJSRuntime js)
+                await js.InvokeVoidAsync("navigator.clipboard.writeText", md);
+            if (Services.GetService(typeof(Upuaut.UI.Services.ToastService)) is Upuaut.UI.Services.ToastService toast)
+                toast.Notify("Copied Unified RCA report Markdown to clipboard.", "COPIED", Upuaut.UI.Services.ToastLevel.Success);
+        }
+        catch { }
+    }
+
+    private Task SaveSummaryToNoteAsync()
+    {
+        if (_result is null || !OnSaveSummaryToNote.HasDelegate) return Task.CompletedTask;
+        var text = $"[Unified RCA · {_result.Report.SeverityAssessment}] {_result.Report.ExecutiveSummary}";
+        return OnSaveSummaryToNote.InvokeAsync(text);
+    }
+}

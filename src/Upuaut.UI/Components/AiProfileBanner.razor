@@ -1,34 +1,53 @@
 @using Upuaut.Core.AI
 @implements IDisposable
 @inject IAiConfigurationService AiConfigurationService
+@inject IServiceProvider Services
 @inject AiSettingsDialogCoordinator AiSettings
 
 @*
-    One shared AI profile strip for every workspace. It shows whether a provider is
-    configured, opens the single AI Services modal, and explains the setup steps inline
-    so an unconfigured key never leaves the AI features hidden or unexplained.
+    One shared AI profile strip for every workspace. Shows the active BYOK or keyless local
+    profile, lets operators switch profiles in one click when multiple are saved, and opens
+    the multi-profile AI Services modal.
 *@
 <div class="llm-global-settings-note @CssClass">
-    <span>✧ SHARED AI PROFILE</span>
-    <strong>@(_configuration.HasApiKey ? $"{_configuration.Provider.ToString().ToUpperInvariant()} · {_configuration.Model} · READY ON REQUEST" : "NOT CONFIGURED · AI REVIEWS DISABLED")</strong>
-    <button @onclick="AiSettings.Open">@(_configuration.HasApiKey ? "MANAGE AI SERVICES" : "CONFIGURE AI SERVICES")</button>
+    <span>✧ ACTIVE AI PROFILE</span>
+    @if (_profiles.Count > 1)
+    {
+        <select class="ai-profile-switcher" aria-label="Switch active AI profile" value="@_activeProfileId" @onchange="OnSwitchProfile">
+            @foreach (var profile in _profiles)
+            {
+                <option value="@profile.Id">
+                    @profile.Name (@AiProviderCatalog.Get(profile.Provider).ShortBadge · @profile.Model)
+                </option>
+            }
+        </select>
+    }
+    else
+    {
+        <strong>@FormatBannerSummary()</strong>
+    }
+    <button type="button" @onclick="AiSettings.Open">@(_configuration.IsReady ? "MANAGE PROFILES" : "CONFIGURE AI SERVICES")</button>
 </div>
-@if (!_configuration.HasApiKey)
+@if (!_configuration.IsReady)
 {
     <p class="llm-profile-guide" role="note">
-        <b>AI review is off until a key is saved.</b>
-        Press <b>CONFIGURE AI SERVICES</b> (also in the top bar and Help menu), choose DeepSeek, Google Gemini, or an OpenAI-compatible endpoint, then enter the model ID, endpoint, and API key before saving. The key is encrypted with Windows DPAPI for this account; no request is sent until you press a review button in a workspace.
+        <b>AI review is off until a profile is ready.</b>
+        Press <b>CONFIGURE AI SERVICES</b> (also in the top bar and Help menu) to add DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, or keyless local Ollama. Cloud keys are encrypted individually with Windows DPAPI; no request leaves this machine until you click a review button.
     </p>
 }
 
 @code {
     [Parameter] public string CssClass { get; set; } = string.Empty;
 
-    private AiConfiguration _configuration = new(AiProvider.DeepSeek, "https://api.deepseek.com/chat/completions", "deepseek-flash", false);
+    private AiConfiguration _configuration = new(AiProvider.DeepSeek, "https://api.deepseek.com", "deepseek-chat", false, true);
+    private IAiProfileVaultService? _vault;
+    private IReadOnlyList<AiProfile> _profiles = [];
+    private string? _activeProfileId;
 
     protected override void OnInitialized()
     {
-        _configuration = AiConfigurationService.LoadConfiguration();
+        _vault = Services.GetService(typeof(IAiProfileVaultService)) as IAiProfileVaultService;
+        ReloadState();
         AiSettings.ConfigurationChanged += HandleAiConfigurationChanged;
     }
 
@@ -36,7 +55,37 @@
 
     private void HandleAiConfigurationChanged() => _ = InvokeAsync(() =>
     {
-        _configuration = AiConfigurationService.LoadConfiguration();
+        ReloadState();
         StateHasChanged();
     });
+
+    private void ReloadState()
+    {
+        _configuration = AiConfigurationService.LoadConfiguration();
+        if (_vault is not null)
+        {
+            var snapshot = _vault.LoadVault();
+            _profiles = snapshot.Profiles;
+            _activeProfileId = snapshot.ActiveProfileId;
+        }
+    }
+
+    private void OnSwitchProfile(ChangeEventArgs e)
+    {
+        var id = e.Value?.ToString();
+        if (_vault is null || string.IsNullOrWhiteSpace(id)) return;
+        _vault.SetActiveProfile(id);
+        AiSettings.NotifyConfigurationChanged();
+    }
+
+    private string FormatBannerSummary()
+    {
+        if (!_configuration.IsReady)
+            return "NOT CONFIGURED · AI REVIEWS DISABLED";
+
+        var badge = AiProviderCatalog.Get(_configuration.Provider).ShortBadge;
+        var mode = !_configuration.RequiresApiKey && !_configuration.HasApiKey ? "KEYLESS LOCAL" : "READY ON REQUEST";
+        var label = string.IsNullOrWhiteSpace(_configuration.ProfileName) ? badge : _configuration.ProfileName;
+        return $"{label.ToUpperInvariant()} · {_configuration.Model} · {mode}";
+    }
 }

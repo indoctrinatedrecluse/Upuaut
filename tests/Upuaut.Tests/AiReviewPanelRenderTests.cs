@@ -52,6 +52,55 @@ public sealed class AiReviewPanelRenderTests
         Assert.DoesNotContain("disabled", html);
     }
 
+    [Fact]
+    public async Task Keyless_local_ollama_profile_renders_ready_without_api_key()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IAiConfigurationService>(new StubOllamaConfigurationService());
+        services.AddSingleton<ILlmAssistantService>(new StubAssistantService());
+        services.AddSingleton<AiSettingsDialogCoordinator>();
+
+        using var provider = services.BuildServiceProvider();
+        using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(AiReviewPanel.Title)] = "AI FRAME REVIEW",
+                [nameof(AiReviewPanel.ScopeNote)] = "Only this frame is submitted.",
+                [nameof(AiReviewPanel.SelectionKey)] = "42",
+                [nameof(AiReviewPanel.RequestFactory)] = (Func<AiInvestigationRequest?>)(() => null)
+            });
+
+            var output = await renderer.RenderComponentAsync<AiReviewPanel>(parameters);
+            return output.ToHtmlString();
+        });
+
+        Assert.Contains("OLLAMA", html);
+        Assert.Contains("LOCAL", html);
+        Assert.DoesNotContain("HOW TO ENABLE AI REVIEWS HERE", html);
+        Assert.DoesNotContain("disabled", html);
+    }
+
+    private sealed class StubOllamaConfigurationService : IAiConfigurationService
+    {
+        private readonly AiConfiguration _configuration = new(
+            AiProvider.Ollama,
+            "http://localhost:11434",
+            "llama3.2",
+            HasApiKey: false,
+            RequiresApiKey: false,
+            ProfileId: "ollama-local",
+            ProfileName: "Local Ollama");
+
+        public AiConfiguration LoadConfiguration() => _configuration;
+        public void SaveConfiguration(AiConfiguration configuration, string? apiKey) { }
+        public void ClearApiKey() { }
+        public string GetApiKeyForRequest() => string.Empty;
+    }
+
     private static async Task<string> RenderPanelAsync(bool hasApiKey, string? selectionKey, Func<AiInvestigationRequest?>? requestFactory)
     {
         var services = new ServiceCollection();

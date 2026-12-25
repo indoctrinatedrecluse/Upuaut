@@ -4,6 +4,49 @@ This project follows [Semantic Versioning](https://semver.org/). Releases use `v
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
+### Added
+
+- **Unified `Microsoft.Extensions.AI` SDK & Multi-Provider BYOK Vault:** Replaced the legacy single-provider HTTP client and 619-line `AiResponseParser` with `Microsoft.Extensions.AI` (`11.1.0`) powering 7 backends behind `IChatClient`: **DeepSeek**, **OpenRouter** (and OpenRouter-compatible gateways with attribution headers), **OpenAI**, **Anthropic (Claude)** via the official `Anthropic` SDK, **Google Gemini** via `Mscc.GenerativeAI.Microsoft`, **Ollama (Local)** via `OllamaSharp` (keyless), and **OpenAI-Compatible** endpoints (keyless on loopback, key required for remote HTTPS gateways).
+- **Per-Profile DPAPI Vault, Model Discovery & Connection Testing:** Named profiles stored atomically in `%LocalAppData%\Upuaut\Settings\llm-profiles.json` with per-profile DPAPI encryption, automatic one-time migration from legacy `llm-assistant.json`, live **Fetch Models** (`/models`, `/api/tags`, `/v1/models`, Gemini `/v1beta/models`), **Test Connection** with real latency feedback, configurable `Max Output Tokens` and `Temperature`, and a one-click profile switcher in the workspace banner and `Ctrl+K` command palette.
+- **Streaming Markdown, Cancellation, Redaction & Routing (Phase 2):**
+  - Token-by-token streaming via `GetStreamingResponseAsync` with a live **CANCEL** button (preserving partial output) and **COPY MARKDOWN** action.
+  - Deterministic outbound **`AiPayloadRedactor`** masking private keys, JWTs, Bearer tokens, sensitive headers, passwords, API keys, emails, user home paths, and opt-in private RFC1918 IPs — paired with an **Inspect & Redact** local payload preview drawer and replacement counts before sending.
+  - **Per-workspace profile routing** (`Chronicles`, `Scout`, `The Scales`, `Log Lab`, `Crash Forensics`) with a **Cloud Privacy Notice** on Crash Forensics when routed to a remote provider.
+  - **Automatic transient fallback chain** retrying once on `429`, `5xx`, timeout, or network failure before visible output begins, with transparent notice banners and `FALLBACK` telemetry.
+  - Two-tab **`PROFILES`** / **`ROUTING & PRIVACY`** AI Settings modal and live active-profile status in the top-bar `AI SERVICES` button.
+- **Unified Cross-Suite Tool-Calling RCA (Phase 3):**
+  - New **`UnifiedIncidentWorkbench`** inside The Scales of Ma'at (`Analyze Full Incident Window`) using `FunctionInvokingChatClient` over 6 read-only, bounded, redaction-aware local tools (`get_incident_overview`, `search_events`, `get_event_details`, `query_packets`, `lookup_status_code`, `lookup_ip`).
+  - Produces typed, structured RCA reports (severity badge, executive summary, hypotheses with confidence chips, **clickable evidence citation chips** jumping straight to timeline rows or Scout frames, recommended safe actions, and evidence gaps) with a live **Local Read-Only Tool Audit Trail**, Markdown fallback for smaller local models, and one-click **Copy RCA Markdown** / **Append Summary to Note**.
+- **Foundation Upgrades (Phase 4):**
+  - **Offline `.mmdb` GeoIP / ASN Support (`MaxMind.Db 5.3.0`):** Optional MaxMind GeoLite2 / DB-IP Lite City and ASN database loading with auto-discovery from `%LocalAppData%\Upuaut\GeoIp\`, preserving the embedded CIDR table for private/LAN/loopback addresses.
+  - **Persistent SQLite + FTS5 Case Archive (`Microsoft.Data.Sqlite 10.0.16`):** WAL-mode archive at `%LocalAppData%\Upuaut\Data\cases.db` with `cases_fts` full-text search across case titles, channels, Event IDs, providers, messages, and analyst notes, integrated directly into The Scales with **Save to Archive**, **Saved Archive**, search, **LOAD**, and **DELETE**.
+  - **Native Minidump Module Version & CodeView `RSDS` PDB Extraction:** Parses `VS_FIXEDFILEINFO` file versions and CodeView `RSDS` PDB paths/signatures (`{Guid:N}{Age:x}`) directly from `MINIDUMP_MODULE`, flags the exact faulting module containing `Exception.Address`, and displays them in Crash Forensics.
+- **New AI Analysis Entry Points Across Workspaces:**
+  - **Chronicles — AI Cluster Review** (`BuildEventClusterRequest`) inside the *Failure Clusters* tab.
+  - **Scout — AI Conversation Review** (`BuildPacketConversationRequest`) inside *Conversations & endpoints* (with paired DNS transactions, TLS/QUIC signals, and bounded TCP stream preview).
+  - **Log Lab (Seshat) — AI Document Summary** (`BuildLogDocumentSummaryRequest`) summarizing severity counts, rule-matched headlines, sequence findings, and notable lines.
+
+### Fixed
+
+- **Opaque Startup Splash Screen:** Made `.upuaut-launch-splash` fully opaque (`#090a0d` radial gradient) with high-contrast boot card and solid Imperial Gold `ENTER THE APP` button so the splash screen is cleanly readable instead of bleeding over the live app canvas.
+- **Command Palette Broken Routes & Shortcut Alignment:** Fixed `/loglab` → `/log-lab`, `/crashforensics` → `/crash-forensics`, and `/documentation` → `/docs`, and aligned `Ctrl+1..5` shortcut labels with `NavMenu.razor`.
+- **Uniform Safe Markdown Rendering:** Added `SafeMarkdownRenderer.RenderInline(...)` so structured RCA cards render inline Markdown (`**bold**`, `` `code` ``, safe links) uniformly without raw punctuation or unsafe HTML.
+- **Reasoning-Only Model Fallback in Unified RCA:** Added `TextReasoningContent` fallback when `response.Text` is empty in `UnifiedInvestigatorService`.
+- **Strict Secret Scrubbing:** Redacts API keys from any provider exception message, including `InvalidOperationException` and `HttpRequestException`.
+
+### Changed
+
+- Updated `HelpMenu.razor` and `Dashboard.razor` copy to reflect the multi-provider BYOK vault, Unified Tool-Calling RCA, and SQLite FTS5 case archive.
+- Advanced version metadata to `0.9.0` across `Directory.Build.props`, `AppMetadata.cs`, `LogReportExporter.cs`, `Upuaut.Setup.exe`, `README.md`, and tests.
+- Removed legacy `LocalLlmAssistantService.cs`, `AiResponseParser.cs`, and `AiResponseParsingTests.cs` in favor of the SDK-backed test suites.
+
+### Verification
+
+- `dotnet test Upuaut.sln --no-restore` passed: **198 Passed, 0 Failed, 0 Skipped**.
+- `dotnet build Upuaut.sln -c Release --no-restore` succeeded with **0 Errors and 0 compiler warnings** *(3 pre-existing transitive `NU1903` advisories on `Microsoft.Extensions.Validation 10.0.12`)*.
+
 ## [0.8.0] - 2026-11-29
 
 ### Added

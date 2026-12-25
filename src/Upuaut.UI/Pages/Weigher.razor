@@ -11,6 +11,7 @@
 @inject IChroniclesService ChroniclesService
 @inject ScoutManager ScoutService
 @inject IWeigherEngine WeigherEngine
+@inject Upuaut.Weigher.Services.ICaseRepository CaseRepository
 @inject NavigationManager Navigation
 @inject Upuaut.UI.Shared.InvestigationContext Investigation
 @inject ILogParsingEngine LogParsingEngine
@@ -54,6 +55,8 @@
             @if (_importedFileNames.Count > 0) { <button class="pill-btn" @onclick="ClearImportedLog" disabled="@_isLoading">Remove imported logs</button> }
             <select class="upuaut-select" @bind="_groupFilter"><option value="All">All evidence</option><option value="Matched">Entries with nearby evidence</option><option value="Unmatched">Entries without nearby evidence</option></select>
             <button class="pill-btn" @onclick="ExportJson">Save case JSON</button><button class="pill-btn" @onclick="ExportCsv">Export CSV</button>
+            <button class="pill-btn" @onclick="SaveCaseToSqlite">Save to Archive</button>
+            <button class="pill-btn" @onclick="ToggleCaseArchive">@(_showArchive ? "Hide Archive" : "Saved Archive")</button>
             <button class="pill-btn" @onclick="LoadCase">Load case</button>
             @if (_timeWindow == LogTimeRange.Custom) { <input type="datetime-local" @bind="_customStartTime" /><input type="datetime-local" @bind="_customEndTime" /> }
         </div>
@@ -71,6 +74,45 @@
     @if (!string.IsNullOrWhiteSpace(_statusMessage))
     {
         <div class="triage-status" role="status">@_statusMessage</div>
+    }
+
+    @if (_showArchive)
+    {
+        <section class="unified-workbench" aria-label="Persistent SQLite case archive">
+            <div class="uw-header">
+                <div>
+                    <span class="uw-eyebrow">SQLITE + FTS5 // PERSISTENT CASE ARCHIVE</span>
+                    <h2>Saved Investigations (@_archivedCases.Count)</h2>
+                </div>
+                <div style="display:flex;gap:.45rem;align-items:center;">
+                    <input type="search" @bind="_archiveSearch" @bind:event="oninput" @bind:after="RefreshArchive" placeholder="Search titles, Event IDs, providers, notes…" style="min-width:260px;padding:.4rem .6rem;border:1px solid rgba(89,190,198,.3);border-radius:5px;background:rgba(5,12,18,.9);color:#e5e7eb;font-size:.68rem;" />
+                    <button type="button" class="pill-btn" @onclick="RefreshArchive">SEARCH</button>
+                </div>
+            </div>
+            @if (_archivedCases.Count == 0)
+            {
+                <p style="margin:0;color:#93a7ad;font-size:.68rem;">No matching archived cases. Save the current investigation with <b>Save to Archive</b>.</p>
+            }
+            else
+            {
+                <ul class="uw-cite-list">
+                    @foreach (var saved in _archivedCases)
+                    {
+                        <li style="align-items:center;justify-content:space-between;">
+                            <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;">
+                                <span class="uw-cite-src">#@saved.Id</span>
+                                <strong style="color:#f3e6be;">@saved.CaseTitle</strong>
+                                <span style="color:#93a7ad;font-size:.58rem;">@saved.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") · @saved.Channel · @saved.ItemCount items · @saved.ReviewedPackets frames · @saved.NoteCount note(s)</span>
+                            </div>
+                            <div style="display:flex;gap:.35rem;">
+                                <button type="button" class="uw-cite-chip" @onclick="() => LoadArchivedCase(saved.Id)">LOAD</button>
+                                <button type="button" class="pill-btn llm-cancel-button" style="padding:.18rem .45rem;font-size:.52rem;" @onclick="() => DeleteArchivedCase(saved.Id)">DELETE</button>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
     }
 
     <section class="triage-summary-grid" aria-label="Analysis summary">
@@ -235,8 +277,18 @@
         </section>
     }
 
+    <!-- Unified cross-suite tool-calling RCA workbench -->
+    <UnifiedIncidentWorkbench CaseTitle="@_caseTitle"
+                              TimeWindowDescription="@_timeWindow.ToString()"
+                              Items="@_items"
+                              Packets="@ScoutService.GetRecentFrames(maxFrames: 1000)"
+                              Notes="@_notes"
+                              OnCitationSelected="HandleCitationSelected"
+                              OnSaveSummaryToNote="HandleAppendRcaToNote" />
+
     <!-- Shared guarded AI review: always visible, enabled once a correlation row is selected -->
     <AiReviewPanel Title="AI CORRELATION REVIEW"
+                   Domain="AiAnalysisDomain.Weigher"
                    BusyLabel="ANALYZING SELECTED CORRELATION..."
                    ResultFooter="AI RESPONSE · MARKDOWN · TIME PROXIMITY IS NOT CAUSATION"
                    ScopeNote="Only this event, its nearest log entry, and the single nearest frame are submitted. The rest of the case, notes, other rows, and the Scout buffer stay local."
@@ -452,6 +504,123 @@
     private void SelectRelatedLog(LogRecord log) { var related = _items.FirstOrDefault(item => item.Log.Channel == log.Channel && item.Log.RecordId == log.RecordId); if (related is not null) SelectItem(related); }
     private void OpenPacketInScout() { if (_selectedItem?.NearestPacket is { } packet) { Investigation.Select(packet); Navigation.NavigateTo("/scout"); } }
     private void OpenEventInChronicles() { if (_selectedItem is { } item) { Investigation.Select(item.Log); Navigation.NavigateTo("/chronicles"); } }
+
+    private void HandleCitationSelected(string citationId)
+    {
+        if (string.IsNullOrWhiteSpace(citationId)) return;
+        var id = citationId.Trim();
+        if (id.StartsWith("PKT:", StringComparison.OrdinalIgnoreCase) && long.TryParse(id[4..], out var frameNo))
+        {
+            var packet = ScoutService.GetRecentFrames(maxFrames: 2500).FirstOrDefault(p => p.FrameNumber == frameNo);
+            if (packet is not null)
+            {
+                Investigation.Select(packet);
+                Navigation.NavigateTo("/scout");
+            }
+            return;
+        }
+
+        var numericPart = id.Contains(':') ? id[(id.IndexOf(':') + 1)..] : id;
+        if (!long.TryParse(numericPart, out var parsedId)) return;
+
+        var target = _items.FirstOrDefault(i =>
+            (id.StartsWith("LOG:", StringComparison.OrdinalIgnoreCase) && i.Log.EventId == parsedId)
+            || i.Log.RecordId == parsedId
+            || i.Log.EventId == parsedId);
+        if (target is not null)
+            SelectItem(target);
+    }
+
+    private void HandleAppendRcaToNote(string rcaSummary)
+    {
+        if (_selectedItem is null)
+        {
+            _statusMessage = "Select a timeline row first to append the RCA summary to its note.";
+            return;
+        }
+        _currentNote = string.IsNullOrWhiteSpace(_currentNote) ? rcaSummary : $"{_currentNote}\n\n{rcaSummary}";
+        SaveNote();
+        _statusMessage = "Appended Unified RCA summary to the selected event's case note.";
+    }
+
+    private bool _showArchive;
+    private string _archiveSearch = string.Empty;
+    private IReadOnlyList<Upuaut.Weigher.Services.SavedCaseSummary> _archivedCases = [];
+
+    private void ToggleCaseArchive()
+    {
+        _showArchive = !_showArchive;
+        if (_showArchive) RefreshArchive();
+    }
+
+    private void RefreshArchive()
+    {
+        try
+        {
+            _archivedCases = CaseRepository.ListCases(_archiveSearch);
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Archive search failed: {ex.Message}";
+        }
+    }
+
+    private void SaveCaseToSqlite()
+    {
+        SaveNote();
+        try
+        {
+            var caseObj = new TriageCase(DateTimeOffset.Now, _caseTitle, _timeWindow, _channel, _customStartTime, _customEndTime, _packetCount, _items, _notes, _includeInformational);
+            var id = CaseRepository.SaveCase(caseObj);
+            _statusMessage = $"Saved case \"{_caseTitle}\" to SQLite archive as #{id} ({_items.Count:N0} items).";
+            if (_showArchive) RefreshArchive();
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Archive save failed: {ex.Message}";
+        }
+    }
+
+    private void LoadArchivedCase(long id)
+    {
+        try
+        {
+            var loaded = CaseRepository.LoadCase(id);
+            if (loaded is null) { _statusMessage = $"Case #{id} was not found."; return; }
+            _caseTitle = loaded.CaseTitle;
+            _timeWindow = loaded.TimeWindow;
+            _channel = loaded.Channel;
+            _customStartTime = loaded.CustomStartTime;
+            _customEndTime = loaded.CustomEndTime;
+            _includeInformational = loaded.IncludeInformational;
+            _packetCount = loaded.ReviewedPackets;
+            _items = loaded.Items.ToList();
+            _notes.Clear();
+            foreach (var (k, v) in loaded.Notes) _notes[k] = v;
+            _hasAnalyzed = true;
+            _selectedItem = _items.FirstOrDefault();
+            _currentNote = _selectedItem is null ? string.Empty : _notes.GetValueOrDefault(NoteKey(_selectedItem.Log), string.Empty);
+            _statusMessage = $"Loaded archived case #{id}: \"{_caseTitle}\" ({_items.Count:N0} items).";
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Could not load archived case #{id}: {ex.Message}";
+        }
+    }
+
+    private void DeleteArchivedCase(long id)
+    {
+        try
+        {
+            CaseRepository.DeleteCase(id);
+            RefreshArchive();
+            _statusMessage = $"Deleted archived case #{id}.";
+        }
+        catch (Exception ex)
+        {
+            _statusMessage = $"Could not delete case #{id}: {ex.Message}";
+        }
+    }
 
     /// <summary>
     /// Builds one correlated evidence unit: the selected event, its nearest log neighbour, and the

@@ -1,9 +1,11 @@
 @namespace Upuaut.UI.Components
+@using Upuaut.Core.AI
 @using Upuaut.Core.Models
 @using Upuaut.Scout.Services
 @inject NavigationManager NavManager
 @inject ScoutManager ScoutService
 @inject AiSettingsDialogCoordinator AiSettings
+@inject IServiceProvider Services
 @inject IJSRuntime JSRuntime
 
 @if (IsOpen)
@@ -138,22 +140,50 @@
     {
         var baseList = new List<PaletteCommand>
         {
-            // Navigation
-            new("Navigation", "Dashboard", "Overview, System Pulse & Top Talkers", "🏛️", "Ctrl+1", () => NavigateTo("/")),
+            // Navigation (routes and shortcuts aligned with NavMenu.razor)
+            new("Navigation", "Dashboard", "Overview, System Pulse & Top Talkers", "🏛️", null, () => NavigateTo("/")),
+            new("Navigation", "Chronicles", "Windows Event Logs & Real-Time Kernel ETW", "📜", "Ctrl+1", () => NavigateTo("/chronicles")),
             new("Navigation", "The Scout", "Network Sniffer, Wire Tape & TLS Dissection", "🐺", "Ctrl+2", () => NavigateTo("/scout")),
-            new("Navigation", "Chronicles", "Windows Event Logs & Real-Time Kernel ETW", "📜", "Ctrl+3", () => NavigateTo("/chronicles")),
-            new("Navigation", "The Scales of Ma'at", "Cross-Domain Incident Correlation Engine", "⚖️", "Ctrl+4", () => NavigateTo("/weigher")),
-            new("Navigation", "Log Lab (Seshat)", "Textual Log Parsing & Custom Regex Extraction", "🔬", "Ctrl+5", () => NavigateTo("/loglab")),
-            new("Navigation", "Osiris Crash Forensics", "WER Minidump & AppCrash Exception Analyzer", "☥", "Ctrl+6", () => NavigateTo("/crashforensics")),
+            new("Navigation", "The Scales of Ma'at", "Cross-Domain Correlation, Unified AI RCA & SQLite Archive", "⚖️", "Ctrl+3", () => NavigateTo("/weigher")),
+            new("Navigation", "Log Lab (Seshat)", "Multi-Format Log Parsing & Custom Regex Workbench", "🔬", "Ctrl+4", () => NavigateTo("/log-lab")),
+            new("Navigation", "Osiris Crash Forensics", "Minidump, RSDS PDB & WER Exception Analyzer", "☥", "Ctrl+5", () => NavigateTo("/crash-forensics")),
             new("Navigation", "The Sacred Pantheon", "Egyptian Duat Lore, Deities & Guardians", "🌌", null, () => NavigateTo("/pantheon")),
-            new("Navigation", "Documentation & Architecture", "Complete Guide to Upuaut Features & Forensics", "📖", null, () => NavigateTo("/documentation")),
+            new("Navigation", "Documentation & Architecture", "Complete Guide to Upuaut Features & Forensics", "📖", null, () => NavigateTo("/docs")),
             new("Navigation", "Architect Profile", "About Abhishek Mitra (indoctrinatedrecluse)", "👤", null, () => NavigateTo("/about")),
 
             // Actions
-            new("Actions", "AI Configuration", "Configure shared AI models (Ollama, LM Studio, OpenAI)", "🤖", null, () => { Close(); AiSettings.Open(); }),
+            new("Actions", "AI Service Profiles & Routing", "DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, Ollama & Redaction", "✧", null, () => { Close(); AiSettings.Open(); }),
             new("Actions", "Clear Wire Tape Buffer", "Purge all captured frames from memory", "🧹", null, () => { ScoutService.ClearBuffer(); Close(); }),
             new("Actions", "Clear Top Talker Telemetry", "Reset process bandwidth statistics", "📊", null, () => { ScoutService.BandwidthTracker.Reset(); Close(); })
         };
+
+        // Dynamically add one-click AI profile switchers from the BYOK vault
+        try
+        {
+            if (Services.GetService(typeof(IAiProfileVaultService)) is IAiProfileVaultService vault)
+            {
+                var snap = vault.LoadVault();
+                foreach (var profile in snap.Profiles)
+                {
+                    var isCurrent = string.Equals(profile.Id, snap.ActiveProfileId, StringComparison.Ordinal);
+                    var id = profile.Id;
+                    var badge = AiProviderCatalog.Get(profile.Provider).ShortBadge;
+                    baseList.Add(new(
+                        "AI Profiles",
+                        isCurrent ? $"Active AI: {profile.Name}" : $"Switch AI to {profile.Name}",
+                        $"{badge} · {profile.Model}" + (!profile.RequiresApiKey && !profile.HasApiKey ? " · Keyless Local" : string.Empty),
+                        isCurrent ? "★" : "⇄",
+                        null,
+                        () =>
+                        {
+                            vault.SetActiveProfile(id);
+                            AiSettings.NotifyConfigurationChanged();
+                            Close();
+                        }));
+                }
+            }
+        }
+        catch { }
 
         var list = new List<PaletteCommand>();
 

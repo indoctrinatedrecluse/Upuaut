@@ -94,7 +94,7 @@ public static class WindowsMinidumpReader
 
         var processId = ReadProcessId(stream, streams, warnings);
         var exception = ReadException(stream, streams, warnings);
-        var modules = ReadModules(stream, streams, warnings, cancellationToken);
+        var modules = ReadModules(stream, streams, warnings, exception, cancellationToken);
         var threads = ReadThreads(stream, streams, warnings, cancellationToken);
         return new(dumpTimestamp, architecture, osVersion, processId, exception, modules, threads, warnings);
     }
@@ -126,7 +126,7 @@ public static class WindowsMinidumpReader
         return new(code, address, threadId, values);
     }
 
-    private static IReadOnlyList<CrashModuleEvidence> ReadModules(Stream stream, IReadOnlyDictionary<uint, (uint Size, uint Rva)> streams, List<string> warnings, CancellationToken cancellationToken)
+    private static IReadOnlyList<CrashModuleEvidence> ReadModules(Stream stream, IReadOnlyDictionary<uint, (uint Size, uint Rva)> streams, List<string> warnings, CrashExceptionEvidence? exception, CancellationToken cancellationToken)
     {
         if (!streams.TryGetValue(ModuleListStream, out var modulesStream) || modulesStream.Size < 4) return [];
         var declaredCount = ReadUInt32(stream, modulesStream.Rva);
@@ -143,9 +143,58 @@ public static class WindowsMinidumpReader
             var timestamp = ReadUInt32(stream, offset + 16);
             var nameRva = ReadUInt32(stream, offset + 20);
             var name = ReadMinidumpString(stream, nameRva);
-            result.Add(new(string.IsNullOrWhiteSpace(name) ? $"Module {index + 1}" : name, baseAddress, imageSize, timestamp));
+
+            // VS_FIXEDFILEINFO sits at offset +24 inside MINIDUMP_MODULE.
+            string? fileVersion = null;
+            var fixedInfoSig = ReadUInt32(stream, offset + 24);
+            if (fixedInfoSig == 0xFEEF04BD)
+            {
+                var verMs = ReadUInt32(stream, offset + 32);
+                var verLs = ReadUInt32(stream, offset + 36);
+                fileVersion = $"{verMs >> 16}.{verMs & 0xFFFF}.{verLs >> 16}.{verLs & 0xFFFF}";
+            }
+
+            // CodeView debug record descriptor sits at offset +76 (DataSize) and +80 (Rva).
+            var (pdbName, pdbSignature) = ReadCodeViewRsds(stream, ReadUInt32(stream, offset + 76), ReadUInt32(stream, offset + 80));
+
+            var isFaulting = exception is not null
+                && imageSize > 0
+                && exception.Address >= baseAddress
+                && exception.Address < baseAddress + imageSize;
+
+            result.Add(new(
+                string.IsNullOrWhiteSpace(name) ? $"Module {index + 1}" : name,
+                baseAddress,
+                imageSize,
+                timestamp,
+                fileVersion,
+                pdbName,
+                pdbSignature,
+                isFaulting));
         }
         return result;
+    }
+
+    private static (string? PdbName, string? PdbSignature) ReadCodeViewRsds(Stream stream, uint dataSize, uint rva)
+    {
+        const uint RsdsSignature = 0x53445352; // "RSDS"
+        if (rva == 0 || dataSize < 25 || dataSize > 4096 || !IsRangeInside(stream, rva, dataSize))
+            return (null, null);
+
+        var bytes = ReadBytes(stream, rva, (int)dataSize);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4)) != RsdsSignature)
+            return (null, null);
+
+        var guid = new Guid(bytes.AsSpan(4, 16));
+        var age = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(20, 4));
+        var pdbSpan = bytes.AsSpan(24);
+        var nulIndex = pdbSpan.IndexOf((byte)0);
+        if (nulIndex >= 0) pdbSpan = pdbSpan[..nulIndex];
+        var pdbPath = Encoding.UTF8.GetString(pdbSpan).Trim();
+        if (string.IsNullOrWhiteSpace(pdbPath))
+            return (null, null);
+
+        return (pdbPath, $"{guid:N}{age:x}");
     }
 
     private static IReadOnlyList<CrashThreadEvidence> ReadThreads(Stream stream, IReadOnlyDictionary<uint, (uint Size, uint Rva)> streams, List<string> warnings, CancellationToken cancellationToken)

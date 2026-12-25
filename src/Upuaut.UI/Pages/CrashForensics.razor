@@ -146,9 +146,28 @@
         @if (_result.Modules.Count > 0)
         {
             <details class="cf-list-panel"><summary>LOADED MODULES <span>@_result.Modules.Count</span></summary><div class="cf-module-list">
-                @foreach (var module in _result.Modules.Take(256))
+                @foreach (var module in _result.Modules.OrderByDescending(m => m.IsFaultingModule).Take(256))
                 {
-                    <div><strong>@module.Name</strong><code>0x@module.BaseAddress.ToString("X") · @FormatBytes(module.ImageSize)</code></div>
+                    <div>
+                        <strong>
+                            @module.Name
+                            @if (module.IsFaultingModule)
+                            {
+                                <span class="badge-chip gold-chip" style="margin-left:.4rem;font-size:.55rem;padding:1px 6px;">FAULTING MODULE</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(module.FileVersion))
+                            {
+                                <small style="margin-left:.4rem;color:#8aa4a9;">v@module.FileVersion</small>
+                            }
+                        </strong>
+                        <code>
+                            0x@module.BaseAddress.ToString("X") · @FormatBytes(module.ImageSize)
+                            @if (!string.IsNullOrWhiteSpace(module.PdbName))
+                            {
+                                @: · PDB: @System.IO.Path.GetFileName(module.PdbName) (@module.PdbSignature)
+                            }
+                        </code>
+                    </div>
                 }
             </div></details>
         }
@@ -178,6 +197,7 @@
 
     <!-- Shared guarded AI review: always visible, enabled once an artifact is parsed -->
     <AiReviewPanel Title="AI ARTIFACT REVIEW"
+                   Domain="AiAnalysisDomain.CrashForensics"
                    BusyLabel="ANALYZING SELECTED ARTIFACT..."
                    ResultFooter="AI RESPONSE · MARKDOWN · VERIFY AGAINST RECORDED EVIDENCE"
                    ScopeNote="Only the parsed readout is submitted: exception, metadata, reader warnings, managed stack frames, and any linked Log Lab entry. The dump file itself is never uploaded."

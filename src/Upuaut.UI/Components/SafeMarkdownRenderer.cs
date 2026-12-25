@@ -23,6 +23,22 @@ public static partial class SafeMarkdownRenderer
         return ImageTag().Replace(writer.ToString(), string.Empty);
     }
 
+    /// <summary>
+    /// Renders short Markdown text for inline card fields (strips a single outer <c>&lt;p&gt;…&lt;/p&gt;</c>
+    /// wrapper while retaining the exact same HTML, image, and URL-scheme protections as <see cref="Render"/>).
+    /// </summary>
+    public static string RenderInline(string? markdown)
+    {
+        var html = Render(markdown).Trim();
+        if (html.StartsWith("<p>", StringComparison.OrdinalIgnoreCase) && html.EndsWith("</p>", StringComparison.OrdinalIgnoreCase))
+        {
+            var inner = html[3..^4];
+            if (!inner.Contains("<p>", StringComparison.OrdinalIgnoreCase))
+                return inner;
+        }
+        return html;
+    }
+
     private static string RewriteLink(string url)
     {
         if (Uri.TryCreate(url, UriKind.Absolute, out var absolute))
